@@ -6,6 +6,7 @@ import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.event.platform.CommandEvent;
 import com.sk89q.worldedit.extension.platform.PlatformCommandManager;
 import dev.axiomwegui.AxiomWorldEditGui;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.selection.SelectionSync;
 import dev.axiomwegui.we.AsyncOutput;
 import dev.axiomwegui.we.CommandContext;
@@ -21,34 +22,40 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(value = PlatformCommandManager.class, remap = false)
 public abstract class PlatformCommandManagerMixin {
-    @Inject(method = "handleCommand", at = @At("HEAD"), remap = false)
+    @Inject(method = "handleCommand", at = @At("HEAD"), require = 0, remap = false)
     private void axiomwegui$before(CommandEvent event, CallbackInfo ci) {
-        boolean fromAddon = CommandContext.isNextFromAddon();
-        CommandContext.markNextFromAddon(false);
-        CommandContext ctx = CommandContext.begin(event.getArguments(), fromAddon);
-        if (!fromAddon && Singleplayer.isLocal(event.getActor())) {
-            AsyncOutput.clear();
-        }
+        MixinPlugin.mark("commands");
         try {
-            if (Singleplayer.isLocal(event.getActor()) && event.getActor() instanceof Player player) {
-                LocalSession session = WorldEdit.getInstance().getSessionManager().get(player);
-                SelectionSync.beforeCommand(session, player.getWorld(), ctx);
+            boolean fromAddon = CommandContext.isNextFromAddon();
+            CommandContext.markNextFromAddon(false);
+            CommandContext ctx = CommandContext.begin(event.getArguments(), fromAddon);
+            if (!fromAddon && Singleplayer.isLocal(event.getActor())) {
+                AsyncOutput.clear();
             }
-        } catch (RuntimeException e) {
-            AxiomWorldEditGui.LOGGER.warn("Could not give the Axiom selection to WorldEdit", e);
+            try {
+                if (Singleplayer.isLocal(event.getActor()) && event.getActor() instanceof Player player) {
+                    LocalSession session = WorldEdit.getInstance().getSessionManager().get(player);
+                    SelectionSync.beforeCommand(session, player.getWorld(), ctx);
+                }
+            } catch (RuntimeException e) {
+                AxiomWorldEditGui.LOGGER.warn("Could not give the Axiom selection to WorldEdit", e);
+            }
+        } catch (Throwable t) {
+            MixinPlugin.degrade("commands", t);
         }
     }
 
-    @Inject(method = "handleCommand", at = @At("RETURN"), remap = false)
+    @Inject(method = "handleCommand", at = @At("RETURN"), require = 0, remap = false)
     private void axiomwegui$after(CommandEvent event, CallbackInfo ci) {
-        CommandContext ctx = CommandContext.current();
+        MixinPlugin.mark("commands");
         try {
+            CommandContext ctx = CommandContext.current();
             if (ctx != null && ctx.selectionBefore != null && event.getActor() instanceof Player player) {
                 LocalSession session = WorldEdit.getInstance().getSessionManager().get(player);
                 SelectionSync.afterCommand(session, player.getWorld(), ctx);
             }
-        } catch (RuntimeException e) {
-            AxiomWorldEditGui.LOGGER.warn("Could not give WorldEdit's selection back to Axiom", e);
+        } catch (Throwable t) {
+            MixinPlugin.degrade("commands", t);
         } finally {
             CommandContext.end();
         }

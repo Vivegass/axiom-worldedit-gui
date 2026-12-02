@@ -6,6 +6,7 @@ import com.moulberry.axiom.world_modification.HistoryBuffer;
 import com.moulberry.axiom.world_modification.HistoryEntry;
 import com.moulberry.axiom.world_modification.HistoryIO;
 import dev.axiomwegui.AxiomWorldEditGui;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.mixin.DispatcherAccessor;
 
 /**
@@ -34,8 +35,10 @@ public final class AxiomHistory {
                 HistoryIO.pushEntry(DispatcherAccessor.axiomwegui$getHistoryPath(), entry, history.getPosition(), oldSize);
             }
             Dispatcher.clearActiveSelectionHistory();
+            MixinPlugin.mark("journal");
         } catch (Throwable t) {
             available = false;
+            MixinPlugin.degrade("journal", t);
             AxiomWorldEditGui.LOGGER.error("Could not add a WorldEdit edit to the Axiom history; turning the shared history off", t);
         }
     }

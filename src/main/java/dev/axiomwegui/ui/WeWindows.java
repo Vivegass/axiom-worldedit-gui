@@ -40,7 +40,7 @@ public final class WeWindows {
         MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
         if (server != lastServer) {
             lastServer = server;
-            SelectionSync.reset();
+            resetWorldState();
         }
         safely(OPERATIONS, OperationsWindow::render);
         safely(CONSOLE, ConsoleWindow::render);
@@ -50,6 +50,18 @@ public final class WeWindows {
             setOpen(BRUSHES, true);
         }
         safely(BRUSHES, BrushesWindow::render);
+    }
+
+    /**
+     * Unified reset on world change: nothing from the previous world may leak into the new one — not the
+     * selection sync, not a pending schematic load, not console scroll state, not status messages.
+     */
+    private static void resetWorldState() {
+        SelectionSync.reset();
+        ConsoleWindow.reset();
+        FilesPanel.reset();
+        OperationsWindow.reset();
+        ValueLists.reset();
     }
 
     private static void safely(String id, Runnable window) {

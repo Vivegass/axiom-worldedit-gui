@@ -19,6 +19,7 @@ import com.moulberry.axiom.mask.elements.OffsetMaskElement;
 import com.moulberry.axiom.mask.elements.SelectedMaskElement;
 import com.moulberry.axiom.mask.elements.SolidMaskElement;
 import com.moulberry.axiom.mask.elements.SurfaceMaskElement;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.mixin.MaskManagerAccessor;
 import java.util.ArrayList;
@@ -57,7 +58,14 @@ final class MaskImport {
     }
 
     static Result fromAxiom() {
-        MaskElement element = MaskManagerAccessor.axiomwegui$getConfiguredMask();
+        MaskElement element;
+        try {
+            element = MaskManagerAccessor.axiomwegui$getConfiguredMask();
+            MixinPlugin.mark("mask");
+        } catch (Throwable t) {
+            MixinPlugin.degrade("mask", t);
+            return new Result(null, Tr.t("status.broken.mask"));
+        }
         if (element == null) {
             return new Result(null, Tr.t("mask.axiom_empty"));
         }

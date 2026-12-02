@@ -5,6 +5,7 @@ import com.sk89q.worldedit.extension.platform.Actor;
 import com.sk89q.worldedit.util.formatting.WorldEditText;
 import com.sk89q.worldedit.util.formatting.text.Component;
 import com.sk89q.worldedit.util.formatting.text.format.TextColor;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.we.AsyncOutput;
 import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.Singleplayer;
@@ -18,6 +19,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = CoreMcPlayer.class, remap = false)
 public abstract class CoreMcPlayerMixin {
     private boolean axiomwegui$capture(String text, boolean error) {
+        MixinPlugin.mark("output");
         CommandContext ctx = CommandContext.current();
         if (ctx == null) {
             return Singleplayer.isLocal((Actor) (Object) this) && AsyncOutput.offer(text, error);
@@ -34,7 +36,7 @@ public abstract class CoreMcPlayerMixin {
     }
 
     @Inject(method = "print(Lcom/sk89q/worldedit/util/formatting/text/Component;)V", at = @At("HEAD"),
-        cancellable = true, remap = false)
+        require = 0, cancellable = true, remap = false)
     private void axiomwegui$printComponent(Component component, CallbackInfo ci) {
         CommandContext ctx = CommandContext.current();
         if (ctx != null && !ctx.captureOutput) {
@@ -46,28 +48,28 @@ public abstract class CoreMcPlayerMixin {
         }
     }
 
-    @Inject(method = "print(Ljava/lang/String;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "print(Ljava/lang/String;)V", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$print(String msg, CallbackInfo ci) {
         if (axiomwegui$capture(msg, false)) {
             ci.cancel();
         }
     }
 
-    @Inject(method = "printError(Ljava/lang/String;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "printError(Ljava/lang/String;)V", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$printError(String msg, CallbackInfo ci) {
         if (axiomwegui$capture(msg, true)) {
             ci.cancel();
         }
     }
 
-    @Inject(method = "printRaw(Ljava/lang/String;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "printRaw(Ljava/lang/String;)V", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$printRaw(String msg, CallbackInfo ci) {
         if (axiomwegui$capture(msg, false)) {
             ci.cancel();
         }
     }
 
-    @Inject(method = "printDebug(Ljava/lang/String;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "printDebug(Ljava/lang/String;)V", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$printDebug(String msg, CallbackInfo ci) {
         if (axiomwegui$capture(msg, false)) {
             ci.cancel();

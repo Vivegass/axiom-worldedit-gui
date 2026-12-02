@@ -1,8 +1,9 @@
 {
-  "required": true,
+  "required": false,
   "minVersion": "0.8",
   "package": "dev.axiomwegui.mixin",
-  "compatibilityLevel": "JAVA_21",
+  "compatibilityLevel": "JAVA_25",
+  "plugin": "dev.axiomwegui.MixinPlugin",
   "client": [
     "ClientPacketListenerMixin",
     "CoreMcPlayerMixin",
@@ -18,6 +19,6 @@
     "WorldEditMixin"
   ],
   "injectors": {
-    "defaultRequire": 1
+    "defaultRequire": 0
   }
 }

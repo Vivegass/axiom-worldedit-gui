@@ -12,20 +12,38 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
 /**
  * WorldEdit's schematic folder and CraftScripts folder: load a schematic into the WorldEdit clipboard (and on
- * into Axiom's), save the clipboard, run a script. Lists are re-read every few seconds.
+ * into Axiom's), save the clipboard, run a script. Lists are re-read every few seconds on a background
+ * thread; the render thread only ever reads immutable snapshots.
  */
 final class FilesPanel {
     private static final long RESCAN_MS = 3000;
+
+    /** Directory listing never runs on the ImGui render thread. */
+    private static final ExecutorService SCANNER = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "axiom-we-gui-file-scan");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Guards against overlapping scans while one is still in flight. */
+    private static final AtomicBoolean scanning = new AtomicBoolean(false);
+
     private static final ImString SAVE_NAME = new ImString(128);
     private static final ImString SCRIPT_ARGS = new ImString(256);
-    private static List<String> schematics = List.of();
-    private static List<String> scripts = List.of();
-    private static long scannedAt = 0;
-    private static String message = null;
+    /** Immutable snapshots, swapped as a whole after each background scan; only read on the render thread. */
+    private static volatile List<String> schematics = List.of();
+    private static volatile List<String> scripts = List.of();
+    /** Folder paths from the last scan, for display; the render thread never resolves them itself. */
+    private static volatile Path schematicsDir = null;
+    private static volatile Path scriptsDir = null;
+    private static volatile long scannedAt = 0;
+    private static volatile String message = null;
 
     private FilesPanel() {
     }
@@ -36,6 +54,19 @@ final class FilesPanel {
     /** Lines the command printed before returning (e.g. "please wait"); the answer is any line after them. */
     private static int pendingInitialLines = 0;
     private static final long LOAD_TIMEOUT_MS = 15000;
+
+    /** World change: forget everything from the previous world, including a pending schematic load. */
+    static void reset() {
+        pendingLoad = null;
+        pendingSince = 0;
+        pendingInitialLines = 0;
+        message = null;
+        schematics = List.of();
+        scripts = List.of();
+        schematicsDir = null;
+        scriptsDir = null;
+        scannedAt = 0;
+    }
 
     private static void tickPendingLoad() {
         if (pendingLoad == null) {
@@ -57,7 +88,7 @@ final class FilesPanel {
     static void renderSchematics() {
         rescan();
         tickPendingLoad();
-        Path dir = dir(true);
+        Path dir = schematicsDir;
         ImGui.textDisabled(Ui.e(Tr.t("files.folder", dir == null ? "?" : dir.toString())));
         if (schematics.isEmpty()) {
             ImGui.textDisabled(Ui.e(Tr.t("files.no_schematics")));
@@ -109,7 +140,7 @@ final class FilesPanel {
 
     static void renderScripts() {
         rescan();
-        Path dir = dir(false);
+        Path dir = scriptsDir;
         ImGui.textDisabled(Ui.e(Tr.t("files.folder", dir == null ? "?" : dir.toString())));
         if (scripts.isEmpty()) {
             ImGui.textDisabled(Ui.e(Tr.t("files.no_scripts")));
@@ -133,24 +164,47 @@ final class FilesPanel {
         return r.lines().isEmpty() ? r.command() : r.lines().get(r.lines().size() - 1).text();
     }
 
-    private static Path dir(boolean schematicsDir) {
-        try {
-            WorldEdit we = WorldEdit.getInstance();
-            String sub = schematicsDir ? we.getConfiguration().saveDir : we.getConfiguration().scriptsDir;
-            return we.getWorkingDirectoryPath(sub);
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
+    /**
+     * Called every frame: kicks off at most one background scan per interval. WorldEdit's configuration
+     * references are captured here on the render thread; the background task only touches the captured
+     * values, never WorldEdit state, and publishes immutable snapshots when done.
+     */
     private static void rescan() {
         long now = System.currentTimeMillis();
         if (now - scannedAt < RESCAN_MS) {
             return;
         }
+        if (!scanning.compareAndSet(false, true)) {
+            return; // a scan is already running
+        }
         scannedAt = now;
-        schematics = list(dir(true), ".schem", ".schematic", ".nbt");
-        scripts = list(dir(false), ".js");
+        final WorldEdit we;
+        final String schematicsDirName;
+        final String scriptsDirName;
+        try {
+            we = WorldEdit.getInstance();
+            schematicsDirName = we.getConfiguration().saveDir;
+            scriptsDirName = we.getConfiguration().scriptsDir;
+        } catch (RuntimeException e) {
+            scanning.set(false);
+            return;
+        }
+        SCANNER.execute(() -> {
+            try {
+                Path schemDir = we.getWorkingDirectoryPath(schematicsDirName);
+                Path scriptDir = we.getWorkingDirectoryPath(scriptsDirName);
+                List<String> schems = list(schemDir, ".schem", ".schematic", ".nbt");
+                List<String> scriptsList = list(scriptDir, ".js");
+                schematicsDir = schemDir;
+                scriptsDir = scriptDir;
+                schematics = schems;
+                scripts = scriptsList;
+            } catch (RuntimeException e) {
+                // keep the previous snapshot
+            } finally {
+                scanning.set(false);
+            }
+        });
     }
 
     private static List<String> list(Path dir, String... extensions) {

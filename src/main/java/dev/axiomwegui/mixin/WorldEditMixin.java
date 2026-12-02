@@ -6,6 +6,7 @@ import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.util.Direction;
 import com.sk89q.worldedit.util.Location;
 import dev.axiomwegui.AxiomWorldEditGui;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.selection.SelectionSync;
 import dev.axiomwegui.we.SelectionState;
 import dev.axiomwegui.we.Singleplayer;
@@ -20,6 +21,7 @@ public abstract class WorldEditMixin {
     private static final ThreadLocal<SelectionState> AXIOMWEGUI$BEFORE = new ThreadLocal<>();
 
     private static void axiomwegui$before(Player player) {
+        MixinPlugin.mark("wand");
         AXIOMWEGUI$BEFORE.remove();
         try {
             if (Singleplayer.isLocal(player)) {
@@ -46,25 +48,25 @@ public abstract class WorldEditMixin {
     }
 
     @Inject(method = "handleBlockLeftClick(Lcom/sk89q/worldedit/entity/Player;Lcom/sk89q/worldedit/util/Location;Lcom/sk89q/worldedit/util/Direction;)Z",
-        at = @At("HEAD"), remap = false)
+        at = @At("HEAD"), require = 0, remap = false)
     private void axiomwegui$leftHead(Player player, Location clicked, Direction face, CallbackInfoReturnable<Boolean> cir) {
         axiomwegui$before(player);
     }
 
     @Inject(method = "handleBlockLeftClick(Lcom/sk89q/worldedit/entity/Player;Lcom/sk89q/worldedit/util/Location;Lcom/sk89q/worldedit/util/Direction;)Z",
-        at = @At("RETURN"), remap = false)
+        at = @At("RETURN"), require = 0, remap = false)
     private void axiomwegui$leftReturn(Player player, Location clicked, Direction face, CallbackInfoReturnable<Boolean> cir) {
         axiomwegui$after(player);
     }
 
     @Inject(method = "handleBlockRightClick(Lcom/sk89q/worldedit/entity/Player;Lcom/sk89q/worldedit/util/Location;Lcom/sk89q/worldedit/util/Direction;)Z",
-        at = @At("HEAD"), remap = false)
+        at = @At("HEAD"), require = 0, remap = false)
     private void axiomwegui$rightHead(Player player, Location clicked, Direction face, CallbackInfoReturnable<Boolean> cir) {
         axiomwegui$before(player);
     }
 
     @Inject(method = "handleBlockRightClick(Lcom/sk89q/worldedit/entity/Player;Lcom/sk89q/worldedit/util/Location;Lcom/sk89q/worldedit/util/Direction;)Z",
-        at = @At("RETURN"), remap = false)
+        at = @At("RETURN"), require = 0, remap = false)
     private void axiomwegui$rightReturn(Player player, Location clicked, Direction face, CallbackInfoReturnable<Boolean> cir) {
         axiomwegui$after(player);
     }

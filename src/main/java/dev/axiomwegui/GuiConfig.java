@@ -3,23 +3,38 @@ package dev.axiomwegui;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import net.fabricmc.loader.api.FabricLoader;
 
 /**
  * Addon settings in {@code config/axiom-worldedit-gui.json}.
  * Window positions and sizes are not stored here: Axiom's imgui.ini keeps them.
+ * Saving runs on a background thread so ImGui frames never block on disk I/O.
  */
 public final class GuiConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("axiom-worldedit-gui.json");
 
-    private static Data data = new Data();
+    /** Config saving never runs on the render thread. */
+    private static final ExecutorService SAVER = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "axiom-we-gui-config-save");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /**
+     * Effectively immutable snapshot: {@link Data#openWindows} is only ever replaced, never mutated in place,
+     * so the background writer can serialize a consistent copy.
+     */
+    private static volatile Data data = new Data();
 
     private GuiConfig() {
     }
@@ -51,15 +66,27 @@ public final class GuiConfig {
         }
     }
 
+    /**
+     * Queues a write of the current settings on the background writer. At most one write runs at a time
+     * and it always serializes the latest snapshot, so rapid toggles collapse safely. The file is written
+     * to a temporary file first and atomically moved into place, so a crash mid-write cannot truncate it.
+     */
     private static void save() {
-        try {
-            Files.createDirectories(FILE.getParent());
-            try (Writer writer = Files.newBufferedWriter(FILE, StandardCharsets.UTF_8)) {
-                GSON.toJson(data, writer);
+        SAVER.execute(() -> {
+            Data snapshot = data;
+            try {
+                Files.createDirectories(FILE.getParent());
+                Path tmp = FILE.resolveSibling(FILE.getFileName().toString() + ".tmp");
+                Files.writeString(tmp, GSON.toJson(snapshot), StandardCharsets.UTF_8);
+                try {
+                    Files.move(tmp, FILE, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(tmp, FILE, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (Exception e) {
+                AxiomWorldEditGui.LOGGER.warn("Could not write {}", FILE, e);
             }
-        } catch (Exception e) {
-            AxiomWorldEditGui.LOGGER.warn("Could not write {}", FILE, e);
-        }
+        });
     }
 
     /** Whether WorldEdit edits go to Axiom's undo history (Ctrl+Z) instead of WorldEdit's (//undo). */
@@ -117,8 +144,10 @@ public final class GuiConfig {
     }
 
     public static void setWindowOpen(String id, boolean open) {
-        boolean changed = open ? data.openWindows.add(id) : data.openWindows.remove(id);
+        Set<String> next = new LinkedHashSet<>(data.openWindows);
+        boolean changed = open ? next.add(id) : next.remove(id);
         if (changed) {
+            data.openWindows = next;
             save();
         }
     }

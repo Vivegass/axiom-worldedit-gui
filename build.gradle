@@ -1,0 +1,135 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+// mod.properties is the single source of truth for the mod version, the Minecraft
+// version and the store metadata (author, links, platform ids) — shared with
+// build.sh and publish/build.gradle.kts. Never duplicate it in gradle.properties.
+def modPropsFile = rootProject.file('mod.properties')
+def modProps = new Properties()
+modPropsFile.withReader('UTF-8') { modProps.load(it) }
+def modVersion = modProps.getProperty('mod_version')
+def minecraftVersion = modProps.getProperty('minecraft_version')
+// Same full version and jar name build.sh produces, so publish/build.gradle.kts
+// uploads whichever of the two builds ran last.
+def fullVersion = "${modVersion}+mc${minecraftVersion}"
+def jarBaseName = 'axiom-worldedit-tools'
+// Where publish/build.gradle.kts expects the built jar (../build/<name>-<version>.jar).
+def publishJarTarget = layout.buildDirectory.file("${jarBaseName}-${fullVersion}.jar").get().asFile
+
+version = fullVersion
+group = maven_group
+
+base {
+    archivesName = jarBaseName
+}
+
+// Loom adds the essential repositories (Fabric, Mojang) automatically.
+// The Modrinth and EngineHub Mavens are unreachable for these artifacts, so
+// WorldEdit resolves from the local fallback in gradle.properties like Axiom.
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraftVersion}"
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+
+    // Closed-distribution mods: compile against them, never bundle them
+    // (GPL-3.0 compliance: no shaded third-party classes in the output jar).
+    def axiomJarFile = layout.projectDirectory.file(axiomJar)
+    def worldeditJarFile = layout.projectDirectory.file(worldeditJar)
+    implementation files(axiomJarFile, worldeditJarFile)
+
+    // Axiom's public client API ships inside the Axiom jar; some Axiom classes
+    // we use refer to it. Extract the nested jar onto the compile classpath.
+    def axiomApiJar = files("$buildDir/axiomDeps/META-INF/jars/axiomclientapi-unobf.jar")
+            .builtBy('extractAxiomNestedJars')
+    implementation axiomApiJar
+}
+
+tasks.register('extractAxiomNestedJars', Copy) {
+    description = 'Extracts the nested axiomclientapi-unobf.jar from the local Axiom jar.'
+    from { zipTree(layout.projectDirectory.file(axiomJar)) }
+    include 'META-INF/jars/axiomclientapi-unobf.jar'
+    into layout.buildDirectory.dir('axiomDeps')
+}
+
+tasks.register('checkLocalDeps') {
+    group = 'build'
+    description = 'Verifies the local closed-distribution jars exist.'
+    def localJars = [layout.projectDirectory.file(axiomJar), layout.projectDirectory.file(worldeditJar)]
+    doLast {
+        localJars.each { jar ->
+            if (!jar.asFile.exists()) {
+                throw new GradleException(
+                    "Local mod jar not found: ${jar.asFile}. Copy it into libs/ " +
+                    "(keeping the file name) or point the axiomJar/worldeditJar " +
+                    "properties in gradle.properties at your launcher's mods folder.")
+            }
+        }
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn 'checkLocalDeps'
+}
+
+processResources {
+    // Expands every placeholder fabric.mod.json uses, exactly like build.sh's sed:
+    // ${version}, ${author}, ${homepage}, ${sources}, ${issues} from mod.properties.
+    def expandProps = [
+        'version'  : fullVersion,
+        'author'   : modProps.getProperty('author'),
+        'homepage' : modProps.getProperty('homepage'),
+        'sources'  : modProps.getProperty('sources'),
+        'issues'   : modProps.getProperty('issues'),
+    ]
+    inputs.properties(expandProps)
+
+    filesMatching('fabric.mod.json') {
+        expand expandProps
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 25
+    it.options.encoding = 'UTF-8'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_25
+    targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+    from(rootProject.file('LICENSE')) {
+        rename { 'LICENSE_axiom_worldedit_gui' }
+    }
+    // Loom puts the jar in build/libs; publish/build.gradle.kts uploads it from
+    // build/ under the build.sh name, so the jar task also drops a copy there.
+    // The target is resolved at configuration time (configuration-cache safe).
+    doLast {
+        java.nio.file.Files.copy(archiveFile.get().asFile.toPath(), publishJarTarget.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
+// Optional convenience task, never triggered by build. Only runs when the
+// prismModsDir property is set in gradle.properties and the directory exists.
+def prismModsDirProp = findProperty('prismModsDir')
+def prismModsDir = prismModsDirProp != null ? file(prismModsDirProp) : null
+
+tasks.register('installToPrism', Copy) {
+    group = 'project'
+    description = 'Copies the built jar into prismModsDir, replacing older copies of this mod.'
+    dependsOn tasks.named('jar')
+    onlyIf { prismModsDir?.isDirectory() }
+    from tasks.named('jar')
+    into { prismModsDir }
+    doFirst {
+        // Two versions of the addon in mods/ would stop the game from starting.
+        prismModsDir.listFiles().findAll { it.name ==~ /axiom-worldedit-(gui|tools)-.*\.jar/ }.each { it.delete() }
+    }
+}

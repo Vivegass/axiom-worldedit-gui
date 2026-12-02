@@ -29,6 +29,12 @@ final class ValueLists {
     private ValueLists() {
     }
 
+    /** World change: drop the value lists and pending fetches of the previous world's command tree. */
+    static void reset() {
+        CACHE.clear();
+        LOADING.clear();
+    }
+
     /** The values for this argument, an empty list if it has none, or null while they are being fetched. */
     static List<String> of(WeParam param) {
         if (param.type().equals("BaseItem")) {

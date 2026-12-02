@@ -1,9 +1,18 @@
-# Build output of build.sh
-/build/
+# Gradle
+.gradle/
+build/
 
-# Editors and OS
+# Local closed-distribution jars (Axiom, WorldEdit) - never commit or bundle
+libs/
+
+# IDE
 .idea/
-.vscode/
 *.iml
-.DS_Store
+.vscode/
+
+# Loom dev runtime
+run/
+
+# OS
 Thumbs.db
+.DS_Store

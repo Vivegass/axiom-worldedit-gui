@@ -40,6 +40,12 @@ public final class OperationsWindow {
     private OperationsWindow() {
     }
 
+    /** World change: drop status messages left over from the previous world. */
+    static void reset() {
+        clipboardMessage = null;
+        shapeMessage = null;
+    }
+
     static void render() {
         if (!WeWindows.isOpen(WeWindows.OPERATIONS)) {
             return;

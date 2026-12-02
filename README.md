@@ -86,16 +86,20 @@ WorldEditCUI is optional.
 
 ## Building
 
-Minecraft 26.3 is not obfuscated, so the addon builds with plain `javac` against the jars that
-Prism Launcher already has. No Gradle or Loom is needed.
+Build with Gradle (Loom) or the plain-javac script — both read the version and metadata from
+`mod.properties` (single source of truth) and produce the same
+`build/axiom-worldedit-tools-<version>+mc<minecraft>.jar`:
 
 ```sh
-./build.sh            # builds build/axiom-worldedit-tools-<version>+mc<minecraft>.jar
-./build.sh --install  # also replaces the addon in the instance's mods folder
+./gradlew build              # Gradle 9.9.3 + Fabric Loom 1.19.7 build
+./gradlew installToPrism     # optional: also replaces the addon in the instance's mods folder
+./build.sh                   # plain javac against the jars Prism Launcher already has
+./build.sh --install         # script's own install mode
 ```
 
-Version, author and links are in `mod.properties`. The script reads these variables, with defaults for the `PWGood__26.3` Prism instance:
-`JDK`, `PRISM`, `MODS`, `AXIOM`, `WORLDEDIT`, `FABRIC_API`.
+The Gradle build needs the Axiom/WorldEdit jars in `libs/` (`gradle.properties: axiomJar/worldeditJar`);
+`build.sh` uses the Prism instance's jars directly, with defaults for the `PWGood__26.3` instance
+(overridable via `JDK`, `PRISM`, `MODS`, `AXIOM`, `WORLDEDIT`, `FABRIC_API`).
 
 ## How it works
 

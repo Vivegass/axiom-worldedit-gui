@@ -1,6 +1,7 @@
 package dev.axiomwegui.mixin;
 
 import com.moulberry.axiom.editor.windows.MainMenuBar;
+import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.ui.WeMenu;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -13,9 +14,14 @@ public abstract class MainMenuBarMixin {
     @Inject(
         method = "render",
         at = @At(value = "INVOKE", target = "Limgui/moulberry92/ImGui;endMainMenuBar()V", remap = false),
-        remap = false
+        require = 0, remap = false
     )
     private static void axiomwegui$addMenu(CallbackInfo ci) {
-        WeMenu.render();
+        try {
+            MixinPlugin.mark("ui.menu");
+            WeMenu.render();
+        } catch (Throwable t) {
+            MixinPlugin.degrade("ui", t);
+        }
     }
 }

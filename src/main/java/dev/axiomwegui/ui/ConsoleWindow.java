@@ -20,6 +20,11 @@ public final class ConsoleWindow {
     private ConsoleWindow() {
     }
 
+    /** World change: forget the previous world's console scroll state so it re-syncs. */
+    public static void reset() {
+        seenVersion = -1;
+    }
+
     static void render() {
         if (!WeWindows.isOpen(WeWindows.CONSOLE)) {
             return;
