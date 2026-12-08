@@ -10,10 +10,14 @@ import dev.axiomwegui.GuiConfig;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.brush.BrushBackend;
 import dev.axiomwegui.we.DirectBackend;
+import dev.axiomwegui.we.Singleplayer;
 import dev.axiomwegui.we.WeCommand;
 import dev.axiomwegui.we.WeResult;
 import dev.axiomwegui.we.WeSchema;
 import imgui.moulberry92.ImGui;
+import imgui.moulberry92.ImVec2;
+import net.minecraft.client.Minecraft;
+import net.minecraft.nbt.CompoundTag;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,6 +42,13 @@ public final class BrushOptions {
     private static final long APPLY_DELAY_MS = 250;
     /** Radius the "raise limit" button writes into WorldEdit's configuration. */
     private static final int RAISED_LIMIT = 64;
+    /** WorldEdit's properties are written off the render thread, like the config saver. */
+    private static final java.util.concurrent.ExecutorService LIMIT_SAVER =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "AxiomWE-BrushLimit");
+            thread.setDaemon(true);
+            return thread;
+        });
 
     private static String selected = "/brush sphere";
     private static long flashUntil = 0;
@@ -146,6 +157,205 @@ public final class BrushOptions {
     /** Called when the player paints before a brush is set up. */
     public static void flashNotConfigured() {
         flashUntil = System.currentTimeMillis() + 3000;
+    }
+
+    // ------------------------------------------------------------------ Global Presets NBT
+    // The NBT of the Axiom tool (Tool.writeSettings/loadSettings): Global Presets saves it under
+    // "Tool"/"Settings" and loads it with ToolManager.setTool + tool.reset + loadSettings, so restoring
+    // here must also rebuild the brush in WorldEdit right away.
+
+    /**
+     * Everything the current brush needs: its command path, the full command line, every form field, the
+     * mask, and the pattern's first block for the Global Presets tile icon. Call on the client thread;
+     * works even before Tool Options was ever opened (then only the brush path is written).
+     */
+    public static void writeState(CompoundTag tag) {
+        tag.putString("brush", selected);
+        WeCommand brush = find(brushCommands(), selected);
+        if (brush == null) {
+            return; // WorldEdit's command tree is not ready yet; the type alone still selects the family.
+        }
+        CommandForm form = FORMS.get(brush, Presets.forCommand(brush.path()));
+        String line = form.currentLine();
+        if (line != null) {
+            tag.putString("line", line);
+        }
+        CompoundTag fields = new CompoundTag();
+        form.writeValues(fields);
+        if (!fields.isEmpty()) {
+            tag.put("fields", fields);
+        }
+        String mask = MASK.value();
+        if (!mask.isEmpty()) {
+            tag.putString("mask", mask);
+        }
+        String block = PatternField.firstBlockOfPattern(form.firstPatternValue());
+        if (block != null) {
+            // Global Presets draws the first "Block" string of the tool's settings on the preset tile.
+            tag.putString("Block", block);
+        }
+    }
+
+    /**
+     * Restores the brush saved by {@link #writeState}: selects it, fills its form and mask, and rebuilds
+     * it in WorldEdit right away, so the preset is ready to paint without another visit to Tool Options.
+     * Safe on the empty tag Axiom loads every tool with; returns false when there is no usable brush in it.
+     */
+    public static boolean loadState(CompoundTag tag) {
+        String path = tag.getStringOr("brush", "");
+        if (path.isEmpty()) {
+            return false;
+        }
+        selectBrush(path);
+        WeCommand brush = find(brushCommands(), selected);
+        if (brush != null) {
+            LAST_VARIANT.put(familyOf(brush), selected);
+        }
+        String mask = tag.getStringOr("mask", "").trim();
+        if (!mask.isEmpty()) {
+            MASK.set(mask);
+        }
+        String line = tag.getStringOr("line", "");
+        if (brush != null) {
+            CommandForm form = FORMS.get(brush, Presets.forCommand(brush.path()));
+            CompoundTag fields = tag.getCompoundOrEmpty("fields");
+            if (!fields.isEmpty()) {
+                form.readValues(fields);
+            }
+            if (line.isEmpty()) {
+                line = form.currentLine();
+            }
+        }
+        if (line.isBlank()) {
+            return false;
+        }
+        BrushBackend.configure(line.trim(), mask);
+        // The loaded state is now the applied state: autoApply must not send the same command again.
+        String key = line.trim() + "\n" + mask;
+        appliedKey = key;
+        pendingKey = key;
+        return true;
+    }
+
+    // ------------------------------------------------------------------ give as item and copy
+
+    /** Feedback of the last give/copy button press, transient like the "not configured" flash. */
+    private static String actionMessage = null;
+    private static boolean actionError = false;
+    private static long actionUntil = 0;
+    /** The give that is running; null when idle. */
+    private static CompletableFuture<WeResult> giving = null;
+
+    /** World change: a pending give and its feedback belong to the old world. */
+    static void reset() {
+        giving = null;
+        actionMessage = null;
+        actionError = false;
+        actionUntil = 0;
+    }
+
+    private static void flashAction(String message, boolean error) {
+        actionMessage = message;
+        actionError = error;
+        actionUntil = System.currentTimeMillis() + 4000;
+    }
+
+    /** A compact action icon with a translated text fallback when the SVG cannot be loaded. */
+    private static boolean actionIconButton(String iconName, String id, String fallback) {
+        VectorIcon icon = VectorIcon.get(iconName);
+        if (icon == null) {
+            return ImGui.smallButton(Ui.e(fallback) + "##" + id);
+        }
+        boolean clicked = ImGui.smallButton("   ##" + id);
+        ImVec2 min = ImGui.getItemRectMin();
+        ImVec2 max = ImGui.getItemRectMax();
+        float side = ImGui.getFontSize();
+        icon.draw(ImGui.getWindowDrawList(), min.x + 2, min.y + (max.y - min.y - side) / 2, side,
+            ImGui.getColorU32(0));
+        return clicked;
+    }
+
+    /**
+     * Two ways to take the brush out of the editor: copy its command to the clipboard, or get the brush
+     * as a named item bound to a tool in the inventory (singleplayer only).
+     */
+    private static void renderActions(CommandForm form) {
+        if (giving != null && giving.isDone()) {
+            WeResult result = giving.getNow(null);
+            giving = null;
+            if (result == null) {
+                flashAction(Tr.t("brush.give_failed", "no result"), true);
+            } else if (result.hasError()) {
+                WeResult.Line error = null;
+                for (WeResult.Line l : result.lines()) {
+                    if (l.error()) {
+                        error = l;
+                    }
+                }
+                flashAction(error == null ? Tr.t("brush.give_failed", result.command()) : error.text(), true);
+            } else if (!result.lines().isEmpty()) {
+                flashAction(result.lines().get(result.lines().size() - 1).text(), false);
+            }
+        }
+
+        String line = form.currentLine();
+        String mask = MASK.hasError() ? "" : MASK.value();
+        if (line != null) {
+            ImGui.textDisabled(Ui.e(line));
+            ImGui.sameLine();
+        } else if (actionMessage == null || System.currentTimeMillis() >= actionUntil) {
+            ImGui.textDisabled(Ui.e(Tr.t("brush.copy_no_command")));
+            ImGui.sameLine();
+        }
+        if (actionIconButton("action_copy", "copy_command", Tr.t("brush.copy_command"))) {
+            if (line == null) {
+                flashAction(Tr.t("brush.copy_no_command"), true);
+            } else {
+                String chat = chatLine(line);
+                Minecraft.getInstance().keyboardHandler.setClipboard(chat);
+                flashAction(Tr.t("brush.copy_done", chat), false);
+            }
+        }
+        if (ImGui.isItemHovered()) {
+            ImGui.setTooltip(Ui.e(Tr.t("brush.copy_command.tooltip")));
+        }
+        if (!mask.isBlank()) {
+            ImGui.sameLine();
+            if (ImGui.smallButton(Ui.e(Tr.t("brush.copy_mask")) + "##copy_mask")) {
+                String chat = "/mask " + mask;
+                Minecraft.getInstance().keyboardHandler.setClipboard(chat);
+                flashAction(Tr.t("brush.copy_done", chat), false);
+            }
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip(Ui.e(Tr.t("brush.copy_mask.tooltip")));
+            }
+        }
+        ImGui.sameLine();
+        if (actionIconButton("action_give_item", "give_item", Tr.t("brush.give_item"))) {
+            if (!Singleplayer.active()) {
+                flashAction(Tr.t("status.multiplayer"), true);
+            } else if (line == null) {
+                flashAction(Tr.t("brush.copy_no_command"), true);
+            } else if (giving == null) {
+                giving = BrushBackend.give(line, MASK.value());
+            }
+        }
+        if (ImGui.isItemHovered()) {
+            ImGui.setTooltip(Ui.e(Tr.t("brush.give_item.tooltip")));
+        }
+
+        if (actionMessage != null && System.currentTimeMillis() < actionUntil) {
+            if (actionError) {
+                Colors.error(actionMessage);
+            } else {
+                Colors.ok(actionMessage);
+            }
+        }
+    }
+
+    /** {@code /brush ...} in the form becomes {@code //brush ...}, the form the command takes in chat. */
+    private static String chatLine(String line) {
+        return line.startsWith("/") ? "/" + line : line;
     }
 
     // ------------------------------------------------------------------ radius and shape for the tool
@@ -314,7 +524,7 @@ public final class BrushOptions {
             current = find(brushes, selected);
         }
 
-        CommandForm form = FORMS.get(current, Map.of()).withoutRunButton();
+        CommandForm form = FORMS.get(current, Map.of()).withoutRunButton().withoutCopyButton();
         if (SEEDED.add(form)) {
             // A brush nobody has set up yet paints with Axiom's active block.
             form.fillUntouchedPatterns(PatternField.activeBlock());
@@ -353,6 +563,7 @@ public final class BrushOptions {
             Colors.ok(Tr.t("brush.active", summary));
         }
         ImGui.pushTextWrapPos(0);
+        renderActions(form);
         ImGui.textDisabled(Ui.e(Tr.t("brush.how_to")));
         ImGui.popTextWrapPos();
     }
@@ -394,7 +605,7 @@ public final class BrushOptions {
         if (r > max) {
             Colors.warn(Tr.t("brush.radius_limit", max));
             if (max < RAISED_LIMIT && ImGui.smallButton(Tr.t("brush.raise_limit", RAISED_LIMIT) + "##raise_limit")) {
-                limitMessage = raiseLimit();
+                raiseLimitAsync();
             }
         }
         if (limitMessage != null) {
@@ -402,10 +613,31 @@ public final class BrushOptions {
         }
     }
 
-    /** Writes max-brush-radius into WorldEdit's worldedit.properties and reloads WorldEdit's configuration. */
-    private static String raiseLimit() {
+    /** Writes the raised brush limit off the render thread; the message appears when it is done. */
+    private static void raiseLimitAsync() {
+        limitMessage = Tr.t("form.running");
+        LIMIT_SAVER.execute(() -> {
+            LimitWrite write = writeLimit();
+            Minecraft.getInstance().execute(() -> {
+                if (write.error() != null) {
+                    limitMessage = write.error();
+                } else {
+                    limitMessage = Tr.t("brush.limit_raised", RAISED_LIMIT, write.path());
+                    DirectBackend.run("/worldedit reload").thenAccept(r -> appliedKey = null);
+                }
+            });
+        });
+    }
+
+    /** The result of one file write: the error message, or null when it worked. */
+    private record LimitWrite(String error, String path) {
+    }
+
+    /** File part only: changes max-brush-radius in WorldEdit's worldedit.properties. */
+    private static LimitWrite writeLimit() {
+        Path file = null;
         try {
-            Path file = WorldEdit.getInstance().getWorkingDirectoryPath("worldedit.properties");
+            file = WorldEdit.getInstance().getWorkingDirectoryPath("worldedit.properties");
             List<String> lines = new ArrayList<>(Files.readAllLines(file, StandardCharsets.ISO_8859_1));
             boolean found = false;
             for (int i = 0; i < lines.size(); i++) {
@@ -418,12 +650,10 @@ public final class BrushOptions {
                 lines.add("max-brush-radius=" + RAISED_LIMIT);
             }
             Files.write(file, lines, StandardCharsets.ISO_8859_1);
-            DirectBackend.run("/worldedit reload");
-            appliedKey = null;
-            return Tr.t("brush.limit_raised", RAISED_LIMIT, file.toString());
+            return new LimitWrite(null, file.toString());
         } catch (Exception e) {
             AxiomWorldEditGui.LOGGER.warn("Could not change max-brush-radius", e);
-            return Tr.t("brush.limit_failed", e.toString());
+            return new LimitWrite(Tr.t("brush.limit_failed", e.toString()), file == null ? "" : file.toString());
         }
     }
 

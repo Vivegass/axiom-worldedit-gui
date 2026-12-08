@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="2.5">
+  <path d="M10 3L16 6V12L10 15L4 12V6Z"/>
+  <polyline points="4,6 10,9 16,6"/>
+  <line x1="10" y1="9" x2="10" y2="15"/>
+  <path d="M10 16L16 19V25L10 28L4 25V19Z"/>
+  <polyline points="4,19 10,22 16,19"/>
+  <line x1="10" y1="22" x2="10" y2="28"/>
+  <line x1="23.5" y1="28" x2="23.5" y2="5"/>
+  <polyline points="19,9.5 23.5,5 28,9.5"/>
+</svg>

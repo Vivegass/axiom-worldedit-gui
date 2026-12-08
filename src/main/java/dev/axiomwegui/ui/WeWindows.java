@@ -2,9 +2,12 @@ package dev.axiomwegui.ui;
 
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.GuiConfig;
+import dev.axiomwegui.journal.SpreadTracker;
 import dev.axiomwegui.selection.SelectionSync;
+import dev.axiomwegui.we.PlacementTarget;
 import dev.axiomwegui.we.Singleplayer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.server.MinecraftServer;
 
 /**
@@ -18,6 +21,7 @@ public final class WeWindows {
     public static final String BRUSHES = "brushes";
 
     private static MinecraftServer lastServer = null;
+    private static ClientLevel lastLevel = null;
 
     private WeWindows() {
     }
@@ -38,8 +42,12 @@ public final class WeWindows {
     public static void renderAll() {
         Singleplayer.rememberLocalPlayer();
         MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
-        if (server != lastServer) {
+        // A dimension change keeps the same integrated server but swaps the client level (Axiom 6.2.0
+        // resets its own tools and selection then); per-world state from the old dimension must not leak.
+        ClientLevel level = Minecraft.getInstance().level;
+        if (server != lastServer || level != lastLevel) {
             lastServer = server;
+            lastLevel = level;
             resetWorldState();
         }
         safely(OPERATIONS, OperationsWindow::render);
@@ -50,6 +58,7 @@ public final class WeWindows {
             setOpen(BRUSHES, true);
         }
         safely(BRUSHES, BrushesWindow::render);
+        safely("block_info", ClickToolsSection::renderInfoHud);
     }
 
     /**
@@ -58,10 +67,14 @@ public final class WeWindows {
      */
     private static void resetWorldState() {
         SelectionSync.reset();
+        SpreadTracker.reset();
         ConsoleWindow.reset();
         FilesPanel.reset();
         OperationsWindow.reset();
+        PlacementTarget.reset();
+        ClickToolsSection.reset();
         ValueLists.reset();
+        BrushOptions.reset();
     }
 
     private static void safely(String id, Runnable window) {

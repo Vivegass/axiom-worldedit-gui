@@ -1,20 +1,32 @@
 package dev.axiomwegui.ui;
 
+import com.moulberry.axiom.editor.EditorUI;
+import com.moulberry.axiom.editor.ImGuiHelper;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.we.ClipboardBridge;
 import dev.axiomwegui.we.DirectBackend;
+import dev.axiomwegui.we.PlacementTarget;
 import dev.axiomwegui.we.WeCommand;
+import dev.axiomwegui.we.WeResult;
 import dev.axiomwegui.we.WeSchema;
 import imgui.moulberry92.ImGui;
+import imgui.moulberry92.ImVec2;
 import imgui.moulberry92.flag.ImGuiCond;
 import imgui.moulberry92.type.ImBoolean;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import net.minecraft.core.BlockPos;
 
 /**
  * The main addon window: the WorldEdit operations that Axiom does not have, grouped by task, each as a
  * form. Every other command is in the command reference.
+ *
+ * <p>The terrain, shapes and entities groups run through the placement-target selector ({@link
+ * PlacementTarget}): radius commands there would otherwise act at the Axiom editor's frozen player body
+ * instead of where the camera or the selection is.
  */
 public final class OperationsWindow {
     private static final ImBoolean OPEN = new ImBoolean(true);
@@ -26,16 +38,33 @@ public final class OperationsWindow {
 
     private static final List<Group> GROUPS = List.of(
         new Group("terrain", List.of("//naturalize", "//overlay", "//forest", "//flora", "/forestgen", "/pumpkins",
-            "/snow", "/thaw", "/green", "/fixwater", "/fixlava", "//smooth", "//snowsmooth")),
+            "/snow", "/thaw", "/green", "/fixwater", "/fixlava", "/drain", "//smooth", "//snowsmooth",
+            "/fill", "/fillr", "/removeabove", "/removebelow", "/removenear", "/replacenear")),
         new Group("shapes", List.of("//generate", "//deform", "//line", "//curve", "//center", "//revolve",
-            "//hollow", "//walls", "//faces")),
+            "//hollow", "//walls", "//faces", "/cone", "/pyramid", "/hpyramid")),
         new Group("world", List.of("//regen", "//feature", "//structure", "//generatebiome", "//setbiome",
             "//replacebiome")),
         new Group("selection", List.of("//trim", "//chunk", "//expand", "//contract", "//shift", "//outset",
             "//inset", "//size", "//count", "//distr")),
         new Group("entities", List.of("/butcher", "/remove", "/ex")),
-        new Group("session", List.of("//gmask", "//perf", "//limit", "//timeout", "//reorder"))
+        new Group("session", List.of("//gmask", "//perf", "//limit", "//timeout", "//reorder", "/fast"))
     );
+
+    /** Groups whose radius commands use the placement target chosen in the selector above. */
+    private static final Set<String> PLACEMENT_GROUPS = Set.of("terrain", "shapes", "entities");
+
+    /** The three target modes in display order: icon id (assets/.../icons), then the lang keys. */
+    private record TargetMode(PlacementTarget.Mode mode, String icon, String label, String tooltip) {
+    }
+
+    private static final TargetMode[] TARGET_MODES = {
+        new TargetMode(PlacementTarget.Mode.CAMERA, "target_camera",
+            "placement.mode.camera", "placement.mode.camera.tooltip"),
+        new TargetMode(PlacementTarget.Mode.SELECTION, "target_selection",
+            "placement.mode.selection", "placement.mode.selection.tooltip"),
+        new TargetMode(PlacementTarget.Mode.PLAYER, "target_player",
+            "placement.mode.player", "placement.mode.player.tooltip")
+    };
 
     private OperationsWindow() {
     }
@@ -44,6 +73,7 @@ public final class OperationsWindow {
     static void reset() {
         clipboardMessage = null;
         shapeMessage = null;
+        PlacementTarget.reset();
     }
 
     static void render() {
@@ -68,6 +98,7 @@ public final class OperationsWindow {
             return;
         }
         SelectionInfo.render();
+        renderPlacementTarget();
         ImGui.separator();
         Map<String, WeCommand> byPath = index(WeSchema.commands());
         renderClipboard();
@@ -91,7 +122,11 @@ public final class OperationsWindow {
                     continue;
                 }
                 if (ImGui.treeNode("op" + path, Ui.e(path + "  " + shortDescription(command)))) {
-                    FORMS.get(command, Presets.forCommand(path)).render();
+                    CommandForm form = FORMS.get(command, Presets.forCommand(path));
+                    if (PLACEMENT_GROUPS.contains(group.key())) {
+                        form = form.withRunner(OperationsWindow::runTargeted, null);
+                    }
+                    form.render();
                     ImGui.treePop();
                 }
             }
@@ -111,6 +146,69 @@ public final class OperationsWindow {
 
     private static String clipboardMessage = null;
     private static String shapeMessage = null;
+
+    // ------------------------------------------------------------------ placement target
+
+    /** Runs a form command with the placement target chosen in the selector. Null target = WorldEdit's own behaviour. */
+    private static CompletableFuture<WeResult> runTargeted(String line) {
+        return DirectBackend.run(line, null, PlacementTarget.get());
+    }
+
+    /**
+     * The compact placement-target selector: three icon modes and the block the next terrain, shapes or
+     * entities command will act at. Everything here is client-side; the server side only receives the
+     * immutable BlockPos through DirectBackend.
+     */
+    private static void renderPlacementTarget() {
+        ImGui.textDisabled(Ui.e(Tr.t("placement.title")));
+        float scale = EditorUI.getUiScale();
+        float sizeX = (16 + ImGui.getStyle().getFramePaddingX() * 2) * scale;
+        float sizeY = (16 + ImGui.getStyle().getFramePaddingY() * 2) * scale;
+        int activeColor = ImGui.getColorU32(23);
+        for (TargetMode targetMode : TARGET_MODES) {
+            ImGui.sameLine();
+            boolean active = PlacementTarget.mode() == targetMode.mode();
+            ImGui.pushID("we_target_" + targetMode.mode());
+            if (active) {
+                ImGuiHelper.pushStyleColor(21, activeColor);
+            }
+            boolean clicked = iconButton(targetMode.icon(), Tr.t(targetMode.label()), sizeX, sizeY);
+            if (active) {
+                ImGuiHelper.popStyleColor();
+            }
+            ImGui.popID();
+            if (clicked) {
+                PlacementTarget.setMode(targetMode.mode());
+            }
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip(Ui.e(Tr.t(targetMode.tooltip())));
+            }
+        }
+        BlockPos target = PlacementTarget.get();
+        if (target == null) {
+            ImGui.textDisabled(Ui.e(Tr.t(PlacementTarget.mode() == PlacementTarget.Mode.SELECTION
+                ? "placement.no_selection" : "placement.player_body")));
+        } else {
+            ImGui.textDisabled(Ui.e(Tr.t("placement.position",
+                target.getX(), target.getY(), target.getZ())));
+        }
+    }
+
+    /** A compact square button with an SVG icon; falls back to the mode's short label until the icon exists. */
+    private static boolean iconButton(String icon, String fallbackLabel, float sizeX, float sizeY) {
+        VectorIcon vector = VectorIcon.get(icon);
+        if (vector == null) {
+            return ImGui.button(Ui.e(fallbackLabel) + "##" + icon, sizeX, sizeY);
+        }
+        boolean clicked = ImGui.button("##" + icon, sizeX, sizeY);
+        ImVec2 min = ImGui.getItemRectMin();
+        float padX = ImGui.getStyle().getFramePaddingX() * EditorUI.getUiScale();
+        float padY = ImGui.getStyle().getFramePaddingY() * EditorUI.getUiScale();
+        float side = Math.min(sizeX - padX * 2, sizeY - padY * 2);
+        vector.draw(ImGui.getWindowDrawList(), min.x + (sizeX - side) / 2, min.y + (sizeY - side) / 2, side,
+            ImGui.getColorU32(0));
+        return clicked;
+    }
 
     /** Moving the clipboard between Axiom and WorldEdit. */
     private static void renderClipboard() {

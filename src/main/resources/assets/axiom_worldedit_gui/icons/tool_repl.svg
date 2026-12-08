@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none" stroke="#fff" stroke-width="2.5">
+  <rect x="4" y="4" width="9" height="9"/>
+  <rect x="19" y="19" width="9" height="9"/>
+  <polyline points="14,8 24,8 24,18"/>
+  <polyline points="20,14 24,18 28,14"/>
+  <polyline points="18,24 8,24 8,14"/>
+  <polyline points="4,18 8,14 12,18"/>
+</svg>

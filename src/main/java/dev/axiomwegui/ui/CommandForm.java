@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
+import net.minecraft.nbt.CompoundTag;
 
 /**
  * A form for one WorldEdit command, built from its parameters: a field per argument, a checkbox per
@@ -80,7 +81,17 @@ public final class CommandForm {
         return this;
     }
 
+    /**
+     * Hides the built-in text Copy button; the owner shows one consistent action row of its own (command
+     * preview plus icon buttons), instead of a text Copy directly above an icon Copy.
+     */
+    public CommandForm withoutCopyButton() {
+        this.showCopyButton = false;
+        return this;
+    }
+
     private boolean showRunButton = true;
+    private boolean showCopyButton = true;
 
     private Field find(String name) {
         for (Field field : groupFields) {
@@ -137,6 +148,41 @@ public final class CommandForm {
         return changed;
     }
 
+    /** Writes every typed value into {@code tag}: arguments and value flags as strings, switches as booleans. */
+    public void writeValues(CompoundTag tag) {
+        for (Field field : groupFields) {
+            field.writeTo(tag);
+        }
+        for (Field field : fields) {
+            field.writeTo(tag);
+        }
+    }
+
+    /** Restores values written by {@link #writeValues}; empty entries, unknown names and wrong kinds are skipped. */
+    public void readValues(CompoundTag tag) {
+        for (Field field : groupFields) {
+            field.readFrom(tag);
+        }
+        for (Field field : fields) {
+            field.readFrom(tag);
+        }
+    }
+
+    /** The typed value of the first plain-block pattern argument, or null when the form has none or it is empty. */
+    public String firstPatternValue() {
+        for (List<Field> list : List.of(groupFields, fields)) {
+            for (Field field : list) {
+                if (field.pattern != null && field.pattern.isPattern()) {
+                    String value = field.value();
+                    if (!value.isEmpty()) {
+                        return value;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     /** One input of the form. Exactly one of {@code pattern}, {@code text}, {@code checked} is used. */
     private static final class Field {
         final WeParam param;
@@ -183,6 +229,32 @@ public final class CommandForm {
                 pattern.set(value);
             } else if (text != null) {
                 text.set(value);
+            }
+        }
+
+        /** Saves the value: switches only when on, text and pattern fields only when non-empty. */
+        void writeTo(CompoundTag tag) {
+            if (checked != null) {
+                if (checked.get()) {
+                    tag.putBoolean(param.name(), true);
+                }
+            } else {
+                String value = value();
+                if (!value.isEmpty()) {
+                    tag.putString(param.name(), value);
+                }
+            }
+        }
+
+        /** Restores one value; an absent key leaves the field as it is. */
+        void readFrom(CompoundTag tag) {
+            if (!tag.contains(param.name())) {
+                return;
+            }
+            if (checked != null) {
+                checked.set(tag.getBooleanOr(param.name(), false));
+            } else {
+                set(tag.getStringOr(param.name(), ""));
             }
         }
     }
@@ -248,7 +320,7 @@ public final class CommandForm {
             field.pattern.render(fieldId, hint);
             return;
         }
-        Slider slider = Slider.of(p);
+        Slider slider = Slider.of(command, p);
         if (slider != null) {
             renderSlider(field, fieldId, slider);
             return;
@@ -266,15 +338,29 @@ public final class CommandForm {
 
     /** Numbers that get a slider, like radius and density in Axiom's own tools. Ctrl+click types any value. */
     private record Slider(float min, float max, boolean integer) {
-        static Slider of(WeParam p) {
+        static Slider of(WeCommand command, WeParam p) {
             String type = p.type();
             boolean integer = type.equals("int") || type.equals("Integer");
             if (!integer && !type.equals("double") && !type.equals("Double")) {
                 return null;
             }
-            return switch (lower(p.name())) {
+            Slider named = named(lower(p.name()), integer);
+            if (named != null) {
+                return named;
+            }
+            // Every whole-number argument gets a slider: /tool ranges, /drain and /fill radii, depths,
+            // heights and counts. Ctrl+click still accepts any value.
+            return integer ? new Slider(0, 100, true) : null;
+        }
+
+        private static Slider named(String name, boolean integer) {
+            return switch (name) {
                 case "radius", "brushsize", "size" -> new Slider(0, 64, true);
                 case "density" -> new Slider(0, 100, integer);
+                // /tool floodfill and /sp ranges: 64 is the addon's safety ceiling for the recursive
+                // sphere fill (WorldEdit's own default cap is only 5).
+                case "range" -> new Slider(1, 64, true);
+                case "depth" -> new Slider(1, 100, true);
                 case "height" -> new Slider(1, 64, true);
                 case "iterations" -> new Slider(1, 20, true);
                 case "decay" -> new Slider(0, 10, true);
@@ -410,10 +496,12 @@ public final class CommandForm {
             ImGui.endDisabled();
             ImGui.sameLine();
         }
-        if (ImGui.smallButton(Tr.t("form.copy") + "##copy") && line != null) {
-            ImGui.setClipboardText(line);
+        if (showCopyButton) {
+            if (ImGui.smallButton(Tr.t("form.copy") + "##copy") && line != null) {
+                ImGui.setClipboardText(line);
+            }
+            ImGui.sameLine();
         }
-        ImGui.sameLine();
         if (line != null) {
             ImGui.textDisabled(Ui.e(line));
         } else if (buildError != null) {

@@ -69,6 +69,45 @@ final class Presets {
         new Preset("events", "events")
     );
 
+    /** Simple block patterns for the fill-style commands ({@code //fill}, {@code /cone}, ...). */
+    static final List<Preset> FILL_BLOCKS = List.of(
+        new Preset("Stone", "stone"),
+        new Preset("Dirt", "dirt"),
+        new Preset("Cobblestone", "cobblestone"),
+        new Preset("Oak planks", "oak_planks"),
+        new Preset("Glass", "glass"),
+        new Preset("Glowstone", "glowstone"),
+        new Preset("Water", "water"),
+        new Preset("Lava", "lava")
+    );
+
+    static final List<Preset> RADIUS = List.of(
+        new Preset("Small (3)", "3"),
+        new Preset("Medium (5)", "5"),
+        new Preset("Large (10)", "10"),
+        new Preset("Huge (20)", "20")
+    );
+
+    static final List<Preset> DEPTH = List.of(
+        new Preset("1 block", "1"),
+        new Preset("3 blocks", "3"),
+        new Preset("5 blocks", "5"),
+        new Preset("Deep (10)", "10")
+    );
+
+    static final List<Preset> HEIGHTS = List.of(
+        new Preset("Low (3)", "3"),
+        new Preset("Medium (8)", "8"),
+        new Preset("Tall (15)", "15")
+    );
+
+    /** Masks for {@code /tool stacker}: which blocks the stack stops at. */
+    static final List<Preset> STACK_MASK = List.of(
+        new Preset("Any block", "#existing"),
+        new Preset("Air only", "air"),
+        new Preset("Nothing stops it", "!#existing")
+    );
+
     /** Presets for a command, keyed by argument name; empty if the command has none. */
     static Map<String, List<Preset>> forCommand(String path) {
         return switch (path) {
@@ -77,6 +116,11 @@ final class Presets {
             case "//deform" -> Map.of("expression", DEFORM);
             case "//forest", "/forestgen", "/tool tree" -> Map.of("type", TREES);
             case "//perf" -> Map.of("sideEffect", SIDE_EFFECTS);
+            case "/fill", "/fillr" -> Map.of("pattern", FILL_BLOCKS, "radius", RADIUS, "depth", DEPTH);
+            case "/cone" -> Map.of("pattern", FILL_BLOCKS, "radii", RADIUS, "height", HEIGHTS);
+            case "/pyramid" -> Map.of("pattern", FILL_BLOCKS, "size", RADIUS);
+            case "/tool floodfill" -> Map.of("pattern", FILL_BLOCKS, "range", RADIUS);
+            case "/tool stacker" -> Map.of("pattern", FILL_BLOCKS, "range", RADIUS, "mask", STACK_MASK);
             default -> Map.of();
         };
     }

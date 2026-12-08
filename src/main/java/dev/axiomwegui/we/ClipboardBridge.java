@@ -24,6 +24,7 @@ import dev.axiomwegui.Tr;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -49,6 +50,45 @@ public final class ClipboardBridge {
     private record Block(int x, int y, int z, BlockState state, CompoundTag nbt) {
     }
 
+    /**
+     * Axiom 6.1.5 has {@code decompress()} on {@code CompressedBlockEntity}; 6.2.0 replaced it with
+     * {@code decompress(DecompressionLimiter)}. A null limiter is Axiom's own "no budget" path there:
+     * the method null-checks it in four places and falls back to {@code NbtAccounter.unlimitedHeap()}
+     * (Axiom's own {@code BlueprintIo}/{@code Tinker} call it with null too), reproducing the old
+     * behaviour. Resolved by name once so one binary runs on both versions.
+     */
+    private static final Method DECOMPRESS_METHOD = findDecompressMethod();
+
+    private static Method findDecompressMethod() {
+        try {
+            return CompressedBlockEntity.class.getMethod("decompress");
+        } catch (NoSuchMethodException e) {
+            try {
+                Class<?> limiter = Class.forName(
+                    "com.moulberry.axiom.world_modification.CompressedBlockEntity$DecompressionLimiter");
+                return CompressedBlockEntity.class.getMethod("decompress", limiter);
+            } catch (ReflectiveOperationException ex) {
+                AxiomWorldEditGui.LOGGER.warn("Could not find CompressedBlockEntity.decompress", ex);
+                return null;
+            }
+        }
+    }
+
+    private static CompoundTag decompress(CompressedBlockEntity entity) {
+        if (DECOMPRESS_METHOD == null) {
+            return null;
+        }
+        try {
+            Object result = DECOMPRESS_METHOD.getParameterCount() == 0
+                ? DECOMPRESS_METHOD.invoke(entity)
+                : DECOMPRESS_METHOD.invoke(entity, new Object[]{null});
+            return (CompoundTag) result;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            AxiomWorldEditGui.LOGGER.warn("Could not decompress a clipboard block entity", e);
+            return null;
+        }
+    }
+
     /** Client thread. The future holds a message for the player. */
     public static CompletableFuture<String> axiomToWorldEdit() {
         CompletableFuture<String> future = new CompletableFuture<>();
@@ -65,7 +105,7 @@ public final class ClipboardBridge {
             if (entities != null) {
                 CompressedBlockEntity be = entities.get(BlockPos.asLong(x, y, z));
                 if (be != null) {
-                    nbt = be.decompress();
+                    nbt = decompress(be);
                 }
             }
             blocks.add(new Block(x, y, z, state, nbt));

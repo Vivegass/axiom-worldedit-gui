@@ -78,7 +78,7 @@ in WorldEdit's history; the console marks them, and *WorldEdit undo* undoes them
 |---------------|------------------|
 | Minecraft     | 26.3             |
 | Fabric Loader | 0.16 or newer    |
-| Axiom         | 6.1.5            |
+| Axiom         | 6.1.5 – 6.2.0    |
 | WorldEdit     | 7.4.6 (Fabric)   |
 | Java          | 25               |
 
@@ -122,7 +122,7 @@ The Gradle build needs the Axiom/WorldEdit jars in `libs/` (`gradle.properties: 
 - Edits that change entities are undone with *WorldEdit undo*, not Ctrl+Z. An edit that changes both
   blocks and biomes is two steps in Axiom's history.
 - The addon relies on Axiom internals (menu bar, editor frame, history, tool list) and is built for
-  Axiom 6.1.x.
+  Axiom 6.1.5–6.2.x.
 
 ## License
 

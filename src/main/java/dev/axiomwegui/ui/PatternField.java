@@ -242,6 +242,43 @@ public final class PatternField {
         return property.getName(state.getValue(property));
     }
 
+    /**
+     * The first plain block of a WorldEdit pattern ("stone", "30%stone,70%andesite", "oak_log[axis=y]"),
+     * fully qualified the way Axiom's ServerCustomBlocks.deserialize reads it ("minecraft:oak_log[axis=y]");
+     * null when the pattern holds no plain block (tags, #clipboard, random states). Used for the block
+     * shown on a Global Presets tile.
+     */
+    public static String firstBlockOfPattern(String pattern) {
+        if (pattern == null || pattern.isBlank()) {
+            return null;
+        }
+        for (String token : splitTopLevel(pattern)) {
+            String block = token.trim();
+            Matcher weighted = WEIGHTED.matcher(block);
+            if (weighted.matches()) {
+                block = weighted.group(2).trim();
+            }
+            if (block.isEmpty() || !Character.isLetter(block.charAt(0))) {
+                continue;
+            }
+            try {
+                BlockState state = BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, block, false).blockState();
+                String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+                BlockState defaults = state.getBlock().defaultBlockState();
+                List<String> props = new ArrayList<>();
+                for (Property<?> property : state.getProperties()) {
+                    if (!state.getValue(property).equals(defaults.getValue(property))) {
+                        props.add(property.getName() + "=" + valueName(state, property));
+                    }
+                }
+                return props.isEmpty() ? id : id + "[" + String.join(",", props) + "]";
+            } catch (Exception e) {
+                // A tag, an expression or an unknown block: no tile icon, try the next token.
+            }
+        }
+        return null;
+    }
+
     /** Splits on commas that are not inside [...] block states. */
     static List<String> splitTopLevel(String s) {
         List<String> out = new ArrayList<>();

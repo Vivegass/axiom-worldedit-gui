@@ -23,17 +23,26 @@ public final class MixinPlugin implements IMixinConfigPlugin {
 
     /** Which subsystem(s) each mixin of the main config belongs to, by simple class name. */
     private static final Map<String, List<String>> SUBSYSTEMS = Map.ofEntries(
+        Map.entry("BuilderToolManagerMixin", List.of("commands")),
+        Map.entry("BuilderToolSelectionStateMixin", List.of("commands")),
+        Map.entry("BulkSectionAccessMixin", List.of("journal")),
+        Map.entry("ClientLevelMixin", List.of("journal")),
         Map.entry("ClientPacketListenerMixin", List.of("commands")),
+        Map.entry("ClientTickMixin", List.of("commands")),
         Map.entry("CoreMcPlayerMixin", List.of("output")),
         Map.entry("DispatcherAccessor", List.of("journal")),
+        Map.entry("DispatcherMixin", List.of("journal")),
         Map.entry("EditorUIMixin", List.of("ui")),
+        Map.entry("EraseBuilderToolMixin", List.of("commands")),
+        Map.entry("LevelChunkSectionMixin", List.of("journal")),
         Map.entry("LevelDelegateProxyMixin", List.of("journal")),
         Map.entry("LevelSetBlockMixin", List.of("journal")),
-        Map.entry("LocalSessionMixin", List.of("journal", "tools", "brush")),
+        Map.entry("LocalSessionMixin", List.of("journal", "tools", "brush", "clicktools")),
         Map.entry("MainMenuBarMixin", List.of("ui")),
         Map.entry("MaskManagerAccessor", List.of("mask")),
         Map.entry("PlatformCommandManagerMixin", List.of("commands")),
-        Map.entry("ToolManagerMixin", List.of("tools")),
+        Map.entry("SinglePickaxeMixin", List.of("journal", "clicktools")),
+        Map.entry("ToolManagerMixin", List.of("tools", "clicktools")),
         Map.entry("WorldEditMixin", List.of("wand"))
     );
 
@@ -44,7 +53,9 @@ public final class MixinPlugin implements IMixinConfigPlugin {
      */
     private static final Map<String, List<String>> ACCESSOR_MEMBERS = Map.of(
         "MaskManagerAccessor", List.of("field:configuredMask"),
-        "DispatcherAccessor", List.of("field:history", "method:applyPendingHistory", "method:getHistoryPath"),
+        // No getHistoryPath: Axiom 6.2.0 removed that Dispatcher method; AxiomHistory reads the
+        // history path reflectively (6.2.0 field activeHistoryPath / 6.1.5 method getHistoryPath).
+        "DispatcherAccessor", List.of("field:history", "method:applyPendingHistory"),
         // @Shadow of CoreMcServerLevelDelegateProxy's private setBlock: renamed shadow = crash at target load.
         "LevelDelegateProxyMixin", List.of("method:setBlock")
     );

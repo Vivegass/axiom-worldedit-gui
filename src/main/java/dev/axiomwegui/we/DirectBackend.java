@@ -10,6 +10,9 @@ import com.sk89q.worldedit.extension.input.ParserContext;
 import com.sk89q.worldedit.extension.platform.PlatformCommandManager;
 import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.internal.util.Substring;
+import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.session.Placement;
+import com.sk89q.worldedit.session.PlacementType;
 import com.sk89q.worldedit.util.formatting.WorldEditText;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
@@ -20,6 +23,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
@@ -48,6 +52,17 @@ public final class DirectBackend {
 
     /** Like {@link #run(String)}, with a hook around the command on the server thread. */
     public static CompletableFuture<WeResult> run(String commandLine, ServerHook hook) {
+        return run(commandLine, hook, null);
+    }
+
+    /**
+     * Like {@link #run(String, ServerHook)}, but for this one command WorldEdit's placement is moved to
+     * {@code placementTarget} (an immutable snapshot from the client thread, see {@link PlacementTarget}).
+     * Radius commands read {@code LocalSession.getPlacementPosition(actor)} — with this they act at the
+     * chosen block instead of the Axiom editor's frozen player body. Every other run keeps the player's
+     * own placement, so console and brush commands are unaffected.
+     */
+    public static CompletableFuture<WeResult> run(String commandLine, ServerHook hook, BlockPos placementTarget) {
         String command = commandLine.trim();
         if (!command.startsWith("/")) {
             command = "/" + command;
@@ -66,7 +81,7 @@ public final class DirectBackend {
         server.execute(() -> {
             WeResult result;
             try {
-                result = runOnServer(server, uuid, line, hook);
+                result = runOnServer(server, uuid, line, hook, placementTarget);
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("WorldEdit command {} failed", line, t);
                 result = error(line, t.toString());
@@ -80,7 +95,8 @@ public final class DirectBackend {
         return future;
     }
 
-    private static WeResult runOnServer(MinecraftServer server, UUID uuid, String line, ServerHook hook) {
+    private static WeResult runOnServer(MinecraftServer server, UUID uuid, String line, ServerHook hook,
+                                        BlockPos placementTarget) {
         ServerPlayer serverPlayer = server.getPlayerList().getPlayer(uuid);
         if (serverPlayer == null) {
             return error(line, Tr.t("status.no_player"));
@@ -92,24 +108,45 @@ public final class DirectBackend {
             return error(line, Tr.t("console.unknown_command", line.split(" ", 2)[0]));
         }
         LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
-        if (hook != null) {
-            hook.before(actor, session);
-        }
-        CommandContext.markNextFromAddon(true);
+        // Temporary placement override, never moved across commands: the session's own Placement record
+        // (WorldEdit 7.4.6, see GeneralCommands#placement) is saved and put back in finally. The stored
+        // value can never be PlacementType.HERE (setPlacement rejects it and a fresh session starts with
+        // PLAYER), but the check keeps a restore from ever throwing out of the finally block.
+        Placement previousPlacement = placementTarget == null ? null : session.getPlacement();
+        WeResult result = null;
         try {
-            commands.handleCommand(new CommandEvent(actor, line));
+            if (previousPlacement != null) {
+                session.setPlacement(new Placement(PlacementType.WORLD, BlockVector3.at(
+                    placementTarget.getX(), placementTarget.getY(), placementTarget.getZ())));
+            }
+            try {
+                if (hook != null) {
+                    hook.before(actor, session);
+                }
+                CommandContext.markNextFromAddon(true);
+                try {
+                    commands.handleCommand(new CommandEvent(actor, line));
+                } finally {
+                    CommandContext.markNextFromAddon(false);
+                }
+            } finally {
+                if (previousPlacement != null && previousPlacement.placementType() != PlacementType.HERE) {
+                    session.setPlacement(previousPlacement);
+                }
+            }
+            CommandContext ctx = CommandContext.takeLast();
+            result = ctx == null
+                ? new WeResult(line, new ArrayList<>(), WeResult.Journal.NONE, 0)
+                : new WeResult(line, new ArrayList<>(ctx.lines), ctx.journal, ctx.journaledBlocks);
+            AsyncOutput.expect(result);
+            return result;
         } finally {
-            CommandContext.markNextFromAddon(false);
+            if (hook != null) {
+                // Capture hooks use ThreadLocals: always let them clean up, even when the command throws.
+                hook.after(actor, session, result == null
+                    ? new WeResult(line, new ArrayList<>(), WeResult.Journal.NONE, 0) : result);
+            }
         }
-        CommandContext ctx = CommandContext.takeLast();
-        WeResult result = ctx == null
-            ? new WeResult(line, new ArrayList<>(), WeResult.Journal.NONE, 0)
-            : new WeResult(line, new ArrayList<>(ctx.lines), ctx.journal, ctx.journaledBlocks);
-        AsyncOutput.expect(result);
-        if (hook != null) {
-            hook.after(actor, session, result);
-        }
-        return result;
     }
 
     private static WeResult error(String line, String message) {

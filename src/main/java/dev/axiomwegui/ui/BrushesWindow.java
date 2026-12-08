@@ -97,6 +97,8 @@ public final class BrushesWindow {
         List<String> rest = new ArrayList<>(families);
         rest.removeAll(placed);
         renderGroup(Tr.t("window.brushes.group.more"), rest);
+        ImGuiHelper.separatorWithText(Ui.e(Tr.t("window.brushes.group.tools")));
+        ClickToolsSection.renderToolGrid();
     }
 
     private static void renderGroup(String title, List<String> families) {

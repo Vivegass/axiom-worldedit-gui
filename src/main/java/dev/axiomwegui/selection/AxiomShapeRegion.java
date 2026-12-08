@@ -5,8 +5,10 @@ import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.AbstractRegion;
 import com.sk89q.worldedit.regions.RegionOperationException;
 import com.sk89q.worldedit.world.World;
+import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.lang.reflect.Method;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
 import net.minecraft.core.BlockPos;
@@ -20,15 +22,46 @@ public final class AxiomShapeRegion extends AbstractRegion {
     private final PositionSet positions;
     private final BlockVector3 baseMin;
     private final BlockVector3 baseMax;
-    private final int count;
+    private final long count;
     private BlockVector3 offset = BlockVector3.ZERO;
 
     public AxiomShapeRegion(World world, PositionSet positions, BlockPos min, BlockPos max) {
         this(world, positions, BlockVector3.at(min.getX(), min.getY(), min.getZ()),
-            BlockVector3.at(max.getX(), max.getY(), max.getZ()), positions.count(), BlockVector3.ZERO);
+            BlockVector3.at(max.getX(), max.getY(), max.getZ()), countOf(positions), BlockVector3.ZERO);
     }
 
-    private AxiomShapeRegion(World world, PositionSet positions, BlockVector3 baseMin, BlockVector3 baseMax, int count,
+    /**
+     * {@code PositionSet.count()} was {@code int} in Axiom 6.1.5 and {@code long} in 6.2.0, so a direct
+     * call would be binary-incompatible with one of them. Resolved by name once (like
+     * {@link SelectionSync#sizeOf}); the maintained counter makes this O(1) instead of a full
+     * {@code forEach} pass over the selection. Falls back to counting through {@code forEach}
+     * (unchanged on both versions) if the method cannot be resolved.
+     */
+    private static final Method COUNT_METHOD = findCountMethod();
+
+    private static Method findCountMethod() {
+        try {
+            return PositionSet.class.getMethod("count");
+        } catch (ReflectiveOperationException e) {
+            AxiomWorldEditGui.LOGGER.warn("Could not find PositionSet.count(); counting AxiomShapeRegion positions by iteration", e);
+            return null;
+        }
+    }
+
+    private static long countOf(PositionSet positions) {
+        if (COUNT_METHOD != null) {
+            try {
+                return ((Number) COUNT_METHOD.invoke(positions)).longValue();
+            } catch (ReflectiveOperationException e) {
+                AxiomWorldEditGui.LOGGER.warn("Could not read the Axiom selection size; counting positions by iteration", e);
+            }
+        }
+        long[] count = {0};
+        positions.forEach((x, y, z) -> count[0]++);
+        return count[0];
+    }
+
+    private AxiomShapeRegion(World world, PositionSet positions, BlockVector3 baseMin, BlockVector3 baseMax, long count,
                              BlockVector3 offset) {
         super(world);
         this.positions = positions;
@@ -77,7 +110,7 @@ public final class AxiomShapeRegion extends AbstractRegion {
 
     @Override
     public Iterator<BlockVector3> iterator() {
-        LongArrayList packed = new LongArrayList(count);
+        LongArrayList packed = new LongArrayList((int) Math.min(count, Integer.MAX_VALUE));
         positions.forEach((x, y, z) -> packed.add(BlockPos.asLong(x, y, z)));
         int dx = offset.x();
         int dy = offset.y();

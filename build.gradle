@@ -116,20 +116,48 @@ jar {
     }
 }
 
-// Optional convenience task, never triggered by build. Only runs when the
-// prismModsDir property is set in gradle.properties and the directory exists.
-def prismModsDirProp = findProperty('prismModsDir')
-def prismModsDir = prismModsDirProp != null ? file(prismModsDirProp) : null
+// Optional convenience task, never triggered by build. Destination mirrors
+// build.sh --install: the prismModsDir Gradle property wins, then the MODS
+// environment variable, then build.sh's default Prism instance path.
+//
+// The destination is resolved at configuration time into a plain java.io.File.
+// Gradle 9.9.3's configuration cache cannot serialize the old Groovy closure
+// `into { prismModsDir }` (DestinationRootCopySpec: "Cannot convert
+// build_...closure to File"), and closure-based providers that call project
+// methods (file/map against `project`) are not serializable either.
+def prismModsDirProperty = providers.gradleProperty('prismModsDir')
+        .orElse(providers.environmentVariable('MODS'))
+        .orElse(providers.environmentVariable('APPDATA').map { appdata ->
+            "$appdata/PrismLauncher/instances/PWGood__26.3/minecraft/mods".toString()
+        })
+// Nothing configured (or APPDATA missing): the provider has no value and the
+// task is skipped instead of failing the build, like the old onlyIf gate.
+def prismModsDir = prismModsDirProperty.isPresent() ? file(prismModsDirProperty.get()) : null
 
 tasks.register('installToPrism', Copy) {
     group = 'project'
     description = 'Copies the built jar into prismModsDir, replacing older copies of this mod.'
-    dependsOn tasks.named('jar')
-    onlyIf { prismModsDir?.isDirectory() }
+    // from(tasks.named('jar')) wires the jar task dependency implicitly, so the
+    // only output copied is the jar itself (build/libs/<name>-<version>.jar);
+    // the extra build/ copy made in jar's doLast is not a task output.
     from tasks.named('jar')
-    into { prismModsDir }
+    if (prismModsDir != null) {
+        into prismModsDir
+        // Replaces the old onlyIf: decided at configuration time, so no closure
+        // is needed and the cache stays serializable. Unset or nonexistent
+        // target directory => SKIPPED, not an error.
+        enabled = prismModsDir.isDirectory()
+    } else {
+        enabled = false
+    }
     doFirst {
         // Two versions of the addon in mods/ would stop the game from starting.
-        prismModsDir.listFiles().findAll { it.name ==~ /axiom-worldedit-(gui|tools)-.*\.jar/ }.each { it.delete() }
+        // Deletes both the current axiom-worldedit-tools-... jar and older
+        // axiom-worldedit-gui-... / axiom_worldedit_gui-... copies (pre-rename
+        // names) so old and new jars can never coexist. Plain java.io.File
+        // work only — no project.* references here, keeps the cache serializable.
+        prismModsDir.listFiles().findAll {
+            it.name ==~ /axiom[-_]?worldedit[-_]?(gui|tools)-.*\.jar/
+        }.each { it.delete() }
     }
 }

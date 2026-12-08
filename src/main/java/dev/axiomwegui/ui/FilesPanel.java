@@ -4,7 +4,9 @@ import com.sk89q.worldedit.WorldEdit;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.we.ClipboardBridge;
 import dev.axiomwegui.we.DirectBackend;
+import imgui.moulberry92.ImDrawList;
 import imgui.moulberry92.ImGui;
+import imgui.moulberry92.ImVec2;
 import imgui.moulberry92.type.ImString;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,6 +35,8 @@ final class FilesPanel {
     });
     /** Guards against overlapping scans while one is still in flight. */
     private static final AtomicBoolean scanning = new AtomicBoolean(false);
+    /** Guards against overlapping deletes; deletes run on {@link #SCANNER}, serialized with scans. */
+    private static final AtomicBoolean deleting = new AtomicBoolean(false);
 
     private static final ImString SAVE_NAME = new ImString(128);
     private static final ImString SCRIPT_ARGS = new ImString(256);
@@ -44,6 +48,8 @@ final class FilesPanel {
     private static volatile Path scriptsDir = null;
     private static volatile long scannedAt = 0;
     private static volatile String message = null;
+    /** Schematic currently armed for a two-click delete; the second click on the same name performs it. */
+    private static volatile String armedDelete = null;
 
     private FilesPanel() {
     }
@@ -61,6 +67,7 @@ final class FilesPanel {
         pendingSince = 0;
         pendingInitialLines = 0;
         message = null;
+        armedDelete = null;
         schematics = List.of();
         scripts = List.of();
         schematicsDir = null;
@@ -115,6 +122,8 @@ final class FilesPanel {
                 ImGui.setTooltip(Ui.e(Tr.t("files.load_axiom.tooltip")));
             }
             ImGui.sameLine();
+            renderDeleteButton(name);
+            ImGui.sameLine();
             ImGui.text(Ui.e(name));
             ImGui.popID();
         }
@@ -138,6 +147,74 @@ final class FilesPanel {
         }
     }
 
+    /**
+     * The two-click delete for one listed schematic. The first click only arms this exact name (any other
+     * delete button, or a world change, disarms it); the second click deletes the file on the background
+     * thread. Uses the {@code action_delete} icon when it is available, a labelled small button otherwise.
+     */
+    private static void renderDeleteButton(String name) {
+        boolean armed = name.equals(armedDelete);
+        boolean clicked;
+        if (armed) {
+            clicked = ImGui.smallButton(Ui.e(Tr.t("files.delete_armed")));
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip(Ui.e(Tr.t("files.delete_armed.tooltip")));
+            }
+        } else {
+            VectorIcon icon = VectorIcon.get("action_delete");
+            if (icon != null) {
+                clicked = ImGui.smallButton("##del");
+                ImVec2 min = ImGui.getItemRectMin();
+                icon.draw(ImGui.getWindowDrawList(), min.x, min.y, ImGui.getFontSize(), ImGui.getColorU32(0));
+            } else {
+                clicked = ImGui.smallButton(Ui.e(Tr.t("files.delete")));
+            }
+            if (ImGui.isItemHovered()) {
+                ImGui.setTooltip(Ui.e(Tr.t("files.delete.tooltip")));
+            }
+        }
+        if (!clicked) {
+            return;
+        }
+        if (!armed) {
+            armedDelete = name;
+            return;
+        }
+        armedDelete = null;
+        deleteSchematic(name);
+    }
+
+    /** Runs on the background scanner thread: verifies the path and removes the listed schematic file. */
+    private static void deleteSchematic(String name) {
+        final Path dir = schematicsDir;
+        if (dir == null) {
+            message = Tr.t("files.delete_failed", name);
+            return;
+        }
+        if (!deleting.compareAndSet(false, true)) {
+            return; // a delete is still running; the next scan will show the result
+        }
+        final List<String> listed = schematics;
+        SCANNER.execute(() -> {
+            try {
+                Path target = dir.resolve(name).normalize();
+                if (!listed.contains(name) || name.contains("..")
+                    || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0
+                    || !target.getParent().equals(dir.normalize()) || !Files.isRegularFile(target)) {
+                    message = Tr.t("files.delete_failed", name);
+                    return;
+                }
+                Files.delete(target);
+                message = Tr.t("files.deleted", name);
+            } catch (IOException | RuntimeException e) {
+                message = Tr.t("files.delete_failed", name);
+            } finally {
+                deleting.set(false);
+                scannedAt = 0; // trigger a rescan so the list reflects the deletion
+            }
+        });
+    }
+
     static void renderScripts() {
         rescan();
         Path dir = scriptsDir;
@@ -146,6 +223,7 @@ final class FilesPanel {
             ImGui.textDisabled(Ui.e(Tr.t("files.no_scripts")));
             return;
         }
+        renderRepeatLastButton();
         ImGui.setNextItemWidth(-1);
         ImGui.inputTextWithHint("##script_args", Tr.t("files.script_args"), SCRIPT_ARGS);
         for (String name : scripts) {
@@ -158,6 +236,32 @@ final class FilesPanel {
             ImGui.text(Ui.e(name));
             ImGui.popID();
         }
+    }
+
+    /**
+     * Runs the last executed CraftScript again. WorldEdit's {@code /.s} command replays
+     * {@code getLastScript()} from the session, including the arguments it was run with; any text typed
+     * into the arguments box is appended after them.
+     */
+    private static void renderRepeatLastButton() {
+        VectorIcon icon = VectorIcon.get("action_repeat");
+        boolean clicked;
+        if (icon != null) {
+            clicked = ImGui.smallButton("##repeat_last");
+            ImVec2 min = ImGui.getItemRectMin();
+            icon.draw(ImGui.getWindowDrawList(), min.x, min.y, ImGui.getFontSize(), ImGui.getColorU32(0));
+        } else {
+            clicked = ImGui.smallButton(Ui.e(Tr.t("files.repeat_last")));
+        }
+        if (ImGui.isItemHovered()) {
+            ImGui.setTooltip(Ui.e(Tr.t("files.repeat_last.tooltip")));
+        }
+        if (!clicked) {
+            return;
+        }
+        String args = SCRIPT_ARGS.get().trim();
+        message = Tr.t("form.running");
+        DirectBackend.run("/.s" + (args.isEmpty() ? "" : " " + args)).thenAccept(r -> message = summary(r));
     }
 
     private static String summary(dev.axiomwegui.we.WeResult r) {

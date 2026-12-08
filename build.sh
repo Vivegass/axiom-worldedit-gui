@@ -10,7 +10,7 @@ JDK="${JDK:-/c/Program Files/Java/jdk-25.0.2}"
 PRISM="${PRISM:-$(cygpath -m "$APPDATA")/PrismLauncher}"
 LIBS="$PRISM/libraries"
 MODS="${MODS:-$PRISM/instances/PWGood__26.3/minecraft/mods}"
-AXIOM="${AXIOM:-$MODS/Axiom-6.1.5-for-MC26.3.jar}"
+AXIOM="${AXIOM:-$MODS/Axiom-6.2.0-for-MC26.3.jar}"
 WORLDEDIT="${WORLDEDIT:-$MODS/worldedit-mod-7.4.6.jar}"
 FABRIC_API="${FABRIC_API:-$(ls "$MODS"/fabric-api-*.jar | head -1)}"
 

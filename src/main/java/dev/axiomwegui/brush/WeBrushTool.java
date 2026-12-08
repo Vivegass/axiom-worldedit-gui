@@ -9,8 +9,10 @@ import com.moulberry.axiom.render.SharedBrushPreviewRenderer;
 import com.moulberry.axiom.restrictions.AxiomPermission;
 import com.moulberry.axiom.tools.SimpleRadiusAdjustment;
 import com.moulberry.axiom.tools.Tool;
+import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.ui.BrushOptions;
+import java.lang.reflect.Method;
 import java.util.EnumSet;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
@@ -44,6 +46,28 @@ public final class WeBrushTool implements Tool {
 
     private final int[] adjustRadius = {0};
     private final float[] adjustBase = {0};
+
+    /**
+     * {@code SimpleRadiusAdjustment.renderAdjustment} gained a minimum-radius {@code int} parameter in
+     * Axiom 6.2.0 (6.1.5 hardcoded the minimum to 0). Resolved by name once, so one binary runs on both;
+     * the 6.2.0 form is called with minimum 0, which reproduces the 6.1.5 behaviour exactly.
+     */
+    private static final Method RENDER_ADJUSTMENT_METHOD = findRenderAdjustmentMethod();
+
+    private static Method findRenderAdjustmentMethod() {
+        try {
+            return SimpleRadiusAdjustment.class.getMethod("renderAdjustment",
+                float.class, float.class, Vec2.class, int.class, int.class, int[].class, float[].class);
+        } catch (NoSuchMethodException e) {
+            try {
+                return SimpleRadiusAdjustment.class.getMethod("renderAdjustment",
+                    float.class, float.class, Vec2.class, int.class, int[].class, float[].class);
+            } catch (ReflectiveOperationException ex) {
+                AxiomWorldEditGui.LOGGER.warn("Could not find SimpleRadiusAdjustment.renderAdjustment", ex);
+                return null;
+            }
+        }
+    }
 
     private WeBrushTool() {
     }
@@ -190,7 +214,17 @@ public final class WeBrushTool implements Tool {
     @Override
     public Vec2 renderAdjustment(float mouseX, float mouseY, Vec2 mouseDelta) {
         int max = Math.max(BrushOptions.maxRadius(), ADJUST_MAX);
-        Vec2 result = SimpleRadiusAdjustment.renderAdjustment(mouseX, mouseY, mouseDelta, max, adjustRadius, adjustBase);
+        Vec2 result = mouseDelta;
+        if (RENDER_ADJUSTMENT_METHOD != null) {
+            try {
+                Object[] args = RENDER_ADJUSTMENT_METHOD.getParameterCount() == 7
+                    ? new Object[]{mouseX, mouseY, mouseDelta, 0, max, adjustRadius, adjustBase}
+                    : new Object[]{mouseX, mouseY, mouseDelta, max, adjustRadius, adjustBase};
+                result = (Vec2) RENDER_ADJUSTMENT_METHOD.invoke(null, args);
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                AxiomWorldEditGui.LOGGER.warn("Could not render the brush radius adjustment", e);
+            }
+        }
         if (Math.round(BrushOptions.radius()) != adjustRadius[0]) {
             BrushOptions.setRadius(adjustRadius[0]);
         }
@@ -221,22 +255,27 @@ public final class WeBrushTool implements Tool {
 
     @Override
     public void writeSettings(CompoundTag tag) {
-        tag.putString("brush", BrushOptions.selectedBrush());
+        BrushOptions.writeState(tag);
     }
 
     @Override
     public void loadSettings(CompoundTag tag) {
-        // The tool always starts with the sphere brush; the saved brush is not restored on purpose.
+        // Axiom also loads every tool with an empty tag once at startup; BrushOptions ignores that
+        // (no brush saved) and otherwise restores the brush and rebuilds it in WorldEdit right away.
+        BrushOptions.loadState(tag);
     }
 
     @Override
     public char iconChar() {
-        return '';
+        // A free glyph of Axiom's icon font (axiomicons.ttf, 0xE900..0xE929), like its own tools use.
+        return '';
     }
 
     @Override
     public String keybindId() {
-        return null;
+        // Non-null so Global Presets' tool identity and Axiom's keybind category both name this tool;
+        // the default keybind stays unset (Tool.defaultKeybind() is 0).
+        return "axiomwegui.brush";
     }
 
     @Override
