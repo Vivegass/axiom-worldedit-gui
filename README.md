@@ -10,6 +10,8 @@ Axiom also undoes WorldEdit edits.
 **Singleplayer only.** The addon calls WorldEdit on the integrated server. On multiplayer servers the
 menu says that it is unavailable.
 
+![Painting snow with a WorldEdit brush in the Axiom editor](https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main/publishing/media/snow-brush.webp)
+
 ## Features
 
 Everything is in the **WorldEdit** menu at the end of Axiom's menu bar.
@@ -56,6 +58,27 @@ tool does wear that tool's icon with a "WE" mark.
 - forest, set and item work plain, as *Apply* (every block of a shape) or as *Paint* (scattered).
 - An optional WorldEdit mask limits which blocks change. One stroke is one step in the undo history.
 
+![The WorldEdit brushes tab with tooltips](https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main/publishing/media/brushes-tab.webp)
+
+![Painting with a WorldEdit brush](https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main/publishing/media/forest-brush.webp)
+
+### Click tools
+The `//tool` click tools (`WeClickTool`) become real Axiom tools in the same **WorldEdit** tab:
+**stacker**, **cycler** (with radius and per-stroke block deduplication), **tree**, **deltree**,
+**floodfill**, **repl**, **info** and **superpickaxe** (`Single`, `Area`, `Recursive`).
+
+- Hold the right mouse button and drag: stacker, floodfill and friends apply continuously along the
+  whole stroke, not once per click.
+- One stroke is one step in the undo history — Ctrl+Z undoes the entire drag in a single step.
+- *info* shows a block info snapshot of what you are pointing at, straight from WorldEdit.
+
+### Global Presets & keybinds
+- Save a configured WorldEdit brush or click tool — sizes, patterns, masks, modes — as an **Axiom
+  Global Preset** in Axiom's *Presets / Global Presets* widget, complete with a 3D block preview
+  tile, and load it back into any world.
+- Bind a dedicated hotkey for the WorldEdit brush and the click tools in Axiom's *Tools* keybind
+  category, so switching between Axiom's and WorldEdit's tools is one key press.
+
 ### Selection
 - Axiom's selection is what WorldEdit commands work on: boxes become WorldEdit cuboids, and free-shape
   selections (magic, lasso, freehand, expanded…) keep their exact shape.
@@ -64,6 +87,8 @@ tool does wear that tool's icon with a "WE" mark.
 - While the editor is open, WorldEditCUI's selection lines are hidden, because Axiom already draws the
   same selection. This can be turned off in the menu.
 
+![Selecting with Axiom's box select and running WorldEdit's //regen on it](https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main/publishing/media/selection-regen.webp)
+
 ### One undo history
 WorldEdit edits are written into Axiom's history: Ctrl+Z, Ctrl+Y and Axiom's History window undo and
 redo them in order with Axiom's own edits, including chests and other block entities, biome changes and
@@ -71,6 +96,17 @@ the blocks Minecraft reshapes next to an edit (grass under new snow, fences that
 for commands from the addon, commands typed in chat and brush strokes. Edits that change entities stay
 in WorldEdit's history; the console marks them, and *WorldEdit undo* undoes them. The menu item
 *Undo WorldEdit edits with Ctrl+Z* turns the shared history off.
+
+Edits appear instantly in the client world — including **//feature** with vanilla `ore_*` generators
+that write straight into chunk sections, and **//structure**. The **SpreadTracker** also folds the
+cascade an edit triggers (falling gravel and sand, flowing water and lava) into the same undo step, so
+one Ctrl+Z takes all of it back.
+
+Select a slice of terrain with Axiom's Box Select tool from the hotbar, run `//feature`, then `//set 0`
+to strip the stone — the 3D ore clusters it generated float cleanly inside the selection, and one
+Ctrl+Z brings the whole thing back:
+
+![Before and after: WorldEdit //feature ore veins generated inside an Axiom selection, instantly visible and undoable with Ctrl+Z](https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main/publishing/media/feature-ores-before-after.webp)
 
 ## Requirements
 
