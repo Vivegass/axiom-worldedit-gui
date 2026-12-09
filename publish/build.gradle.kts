@@ -13,7 +13,11 @@
 //   ./gradlew publishMods -Prelease   -> real upload
 //   -Pplatforms=curseforge (or modrinth) limits the upload to one platform.
 //   -Pchannel=beta (or alpha) publishes a pre-release instead of a release.
+//   A -Prelease run also syncs the Modrinth project body from ../README.md (see modrinthBody
+//   below); `syncModrinthDescription -PsyncDescription` re-syncs it without uploading jars.
 // Tokens come from the environment only: CURSEFORGE_TOKEN, MODRINTH_TOKEN.
+import java.net.HttpURLConnection
+import java.net.URI
 import java.util.Properties
 
 plugins {
@@ -41,6 +45,26 @@ fun changelogFor(mc: String): String =
     extractChangelog("## $modVersion")
         ?: extractChangelog("## $modVersion+mc$mc")
         ?: "See CHANGELOG.md"
+
+// ../README.md rewritten for the Modrinth project page: Modrinth resolves relative URLs against
+// modrinth.com, so repo-relative links become absolute github.com blob URLs and images become
+// raw.githubusercontent.com URLs (both on main). Absolute and in-page links stay untouched.
+fun modrinthBody(): String {
+    val blobBase = "https://github.com/Vivegass/axiom-worldedit-gui/blob/main"
+    val rawBase = "https://raw.githubusercontent.com/Vivegass/axiom-worldedit-gui/main"
+    var text = rootDir.resolve("../README.md").readText(Charsets.UTF_8)
+    text = Regex("""!\[([^\]]*)]\(([^)\s]+)((?:\s+"[^"]*")?)\)""").replace(text) { m ->
+        val url = m.groupValues[2]
+        if (url.startsWith("http://") || url.startsWith("https://")) m.value
+        else "![${m.groupValues[1]}]($rawBase/$url${m.groupValues[3]})"
+    }
+    text = Regex("""(?<!!)\[([^\]]+)]\(([^)\s]+)((?:\s+"[^"]*")?)\)""").replace(text) { m ->
+        val url = m.groupValues[2]
+        if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("#") || url.startsWith("mailto:")) m.value
+        else "[${m.groupValues[1]}]($blobBase/$url${m.groupValues[3]})"
+    }
+    return text
+}
 
 // One entry per built Minecraft version: which MC versions the jar runs on and the Java
 // version that build was compiled for (must match the build matrix in ../build.gradle.kts).
@@ -76,6 +100,7 @@ val selected = if (singleMc != null) {
 }
 
 val release = providers.gradleProperty("release").isPresent
+val syncDescription = providers.gradleProperty("syncDescription").isPresent
 val missing = mutableListOf<String>()
 val publishTargets = selected.mapNotNull { target ->
     val jar = jarFor(target)
@@ -120,6 +145,10 @@ publishMods {
         projectId = modProps.getProperty("modrinth_project_id", "")
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         requires("axiom", "worldedit", "fabric-api")
+        // Despite the name, the plugin sends this as the project *body* (ModifyProject.body)
+        // when publishing. Set only for a live (-Prelease) run, so a dry run never touches the
+        // live Modrinth page; see modrinthBody() for the README link rewriting.
+        if (release) projectDescription.set(modrinthBody())
     }
 
     publishTargets.forEach { (target, jar) ->
@@ -150,5 +179,49 @@ publishMods {
                 minecraftVersions.addAll(target.mcVersions)
             }
         }
+    }
+}
+
+// Standalone Modrinth body re-sync without uploading jars:
+//   ./gradlew syncModrinthDescription -PsyncDescription
+// A normal `publishMods -Prelease` already syncs the body via projectDescription above, so
+// this task is intentionally not wired into publishMods (no double PATCH).
+tasks.register("syncModrinthDescription") {
+    description = "PATCHes the Modrinth project body from ../README.md (repo-relative links rewritten to GitHub URLs)"
+    group = "publishing"
+    onlyIf("live runs only (-Prelease or -PsyncDescription)") { release || syncDescription }
+    inputs.file(rootDir.resolve("../README.md"))
+    doLast {
+        val token = providers.environmentVariable("MODRINTH_TOKEN").orNull
+            ?: throw GradleException("MODRINTH_TOKEN is not set")
+        val projectId = modProps.getProperty("modrinth_project_id")
+        val body = modrinthBody()
+        val json = buildString {
+            append("{\"body\":\"")
+            for (c in body) when (c) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (c < ' ') append("\\u%04x".format(c.code)) else append(c)
+            }
+            append("\"}")
+        }
+        val conn = (URI("https://api.modrinth.com/v2/project/$projectId").toURL().openConnection() as HttpURLConnection).apply {
+            requestMethod = "PATCH"
+            setRequestProperty("Authorization", token)
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            doOutput = true
+            connectTimeout = 30_000
+            readTimeout = 30_000
+        }
+        conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
+            throw GradleException("Modrinth body sync failed: HTTP $code $err")
+        }
+        println("Modrinth project $projectId body synced from README.md (${body.length} chars, HTTP $code)")
     }
 }
