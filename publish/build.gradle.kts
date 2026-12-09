@@ -16,8 +16,11 @@
 //   A -Prelease run also syncs the Modrinth project body from ../README.md (see modrinthBody
 //   below); `syncModrinthDescription -PsyncDescription` re-syncs it without uploading jars.
 // Tokens come from the environment only: CURSEFORGE_TOKEN, MODRINTH_TOKEN.
-import java.net.HttpURLConnection
 import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
 import java.util.Properties
 
 plugins {
@@ -208,20 +211,18 @@ tasks.register("syncModrinthDescription") {
             }
             append("\"}")
         }
-        val conn = (URI("https://api.modrinth.com/v2/project/$projectId").toURL().openConnection() as HttpURLConnection).apply {
-            requestMethod = "PATCH"
-            setRequestProperty("Authorization", token)
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            doOutput = true
-            connectTimeout = 30_000
-            readTimeout = 30_000
+        // HttpClient, not HttpURLConnection: the latter rejects the PATCH method outright.
+        val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build()
+        val request = HttpRequest.newBuilder(URI("https://api.modrinth.com/v2/project/$projectId"))
+            .timeout(Duration.ofSeconds(30))
+            .header("Authorization", token)
+            .header("Content-Type", "application/json; charset=utf-8")
+            .method("PATCH", HttpRequest.BodyPublishers.ofString(json, Charsets.UTF_8))
+            .build()
+        val response = client.send(request, HttpResponse.BodyHandlers.ofString())
+        if (response.statusCode() !in 200..299) {
+            throw GradleException("Modrinth body sync failed: HTTP ${response.statusCode()} ${response.body()}")
         }
-        conn.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val err = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.readText() ?: ""
-            throw GradleException("Modrinth body sync failed: HTTP $code $err")
-        }
-        println("Modrinth project $projectId body synced from README.md (${body.length} chars, HTTP $code)")
+        println("Modrinth project $projectId body synced from README.md (${body.length} chars, HTTP ${response.statusCode()})")
     }
 }
