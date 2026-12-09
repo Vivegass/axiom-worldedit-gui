@@ -4,6 +4,7 @@ import com.moulberry.axiom.editor.EditorUI;
 import com.moulberry.axiom.editor.ImGuiHelper;
 import com.moulberry.axiom.tools.ToolManager;
 import dev.axiomwegui.Tr;
+import dev.axiomwegui.compat.McNbt;
 import dev.axiomwegui.tool.BlockInfo;
 import dev.axiomwegui.tool.ClickToolBackend;
 import dev.axiomwegui.tool.WeClickTool;
@@ -147,7 +148,7 @@ public final class ClickToolsSection {
      * with; returns false when the tag carries no known tool.
      */
     public static boolean loadState(CompoundTag tag) {
-        String id = tag.getStringOr("tool", "");
+        String id = McNbt.stringOr(tag, "tool", "");
         boolean known = false;
         for (ToolDef def : TOOLS) {
             if (def.id().equals(id)) {
@@ -159,25 +160,25 @@ public final class ClickToolsSection {
             return false;
         }
         selected = id;
-        setCyclerRadius(tag.getIntOr("cyclerRadius", CYCLER_RADIUS[0]));
+        setCyclerRadius(McNbt.intOr(tag, "cyclerRadius", CYCLER_RADIUS[0]));
         if (id.equals("superpickaxe")) {
-            String mode = tag.getStringOr("spMode", "");
+            String mode = McNbt.stringOr(tag, "spMode", "");
             if (List.of("single", "area", "recursive").contains(mode)) {
                 superpickaxeMode = mode;
             }
             SUPERPICKAXE_RANGE[0] = Math.max(1,
-                Math.min(tag.getIntOr("spRange", SUPERPICKAXE_RANGE[0]), ClickToolBackend.MAX_SPHERE_RANGE));
+                Math.min(McNbt.intOr(tag, "spRange", SUPERPICKAXE_RANGE[0]), ClickToolBackend.MAX_SPHERE_RANGE));
             ClickToolBackend.configureSuperpickaxe(superpickaxeMode, range());
             // The loaded state is applied: autoApplySuperpickaxe must not send the same command again.
             superpickaxeApplied = superpickaxeMode + ":" + range();
             superpickaxePending = superpickaxeApplied;
             return true;
         }
-        String line = tag.getStringOr("line", "");
+        String line = McNbt.stringOr(tag, "line", "");
         WeCommand command = toolCommand(id);
         if (command != null) {
             CommandForm form = FORMS.get(command, Presets.forCommand(command.path()));
-            CompoundTag fields = tag.getCompoundOrEmpty("fields");
+            CompoundTag fields = McNbt.compoundOrEmpty(tag, "fields");
             if (!fields.isEmpty()) {
                 form.readValues(fields);
             }

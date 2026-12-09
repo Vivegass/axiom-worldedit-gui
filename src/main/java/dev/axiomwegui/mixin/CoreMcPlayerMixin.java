@@ -1,6 +1,5 @@
 package dev.axiomwegui.mixin;
 
-import com.sk89q.worldedit.coremc.internal.CoreMcPlayer;
 import com.sk89q.worldedit.extension.platform.Actor;
 import com.sk89q.worldedit.util.formatting.WorldEditText;
 import com.sk89q.worldedit.util.formatting.text.Component;
@@ -15,8 +14,16 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** While a command sent by the addon runs, WorldEdit's messages go to the addon console instead of the chat. */
-@Mixin(value = CoreMcPlayer.class, remap = false)
+/**
+ * While a command sent by the addon runs, WorldEdit's messages go to the addon console instead of the chat.
+ * The actor class is WorldEdit's own internal player; it moved from {@code fabric.FabricPlayer} to
+ * {@code coremc.internal.CoreMcPlayer} in WorldEdit 7.4.3 (MC 26.1) - same five print methods.
+ */
+//? if >=26.1 {
+@Mixin(value = com.sk89q.worldedit.coremc.internal.CoreMcPlayer.class, remap = false)
+//?} else {
+//@Mixin(value = com.sk89q.worldedit.fabric.FabricPlayer.class, remap = false)
+//?}
 public abstract class CoreMcPlayerMixin {
     private boolean axiomwegui$capture(String text, boolean error) {
         MixinPlugin.mark("output");

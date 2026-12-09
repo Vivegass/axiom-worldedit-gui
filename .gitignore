@@ -4,6 +4,15 @@ build/
 
 # Local closed-distribution jars (Axiom, WorldEdit) - never commit or bundle
 libs/
+# Stonecutter jar-collection folder used during the multi-version port
+libsworldedit/
+
+# Stonecutter node outputs (each node's build/ lands here)
+versions/
+.stonecutter/
+
+# Scratch caches
+.opencode/
 
 # IDE
 .idea/

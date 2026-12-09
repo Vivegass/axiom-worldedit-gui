@@ -1,27 +1,39 @@
 # AGENTS.md — Axiom: WorldEdit Tools
 
-Client-only Fabric addon embedding WorldEdit into the Axiom editor (Minecraft 26.3, Java 25,
-Axiom 6.1.5–6.2.x, WorldEdit 7.4.x, singleplayer only; internal mod id `axiom_worldedit_gui`).
-Full details: **ARCHITECTURE.md** (line-accurate module map, build internals, mixin table,
-tech-debt audit). This file is the hard-rules shortlist.
+Client-only Fabric addon embedding WorldEdit into the Axiom editor (Minecraft **1.20.1–26.3 via
+Stonecutter**, Java 17/21/25 per node, Axiom 6.1.5–6.2.x, WorldEdit 7.2.15–7.4.6, singleplayer
+only; internal mod id `axiom_worldedit_gui`). Full details: **ARCHITECTURE.md** (line-accurate
+module map, build internals, mixin table, tech-debt audit) and **docs/MULTIVERSION_PLAN.md**
+(the javap-verified 8-target matrix). This file is the hard-rules shortlist.
 
 ## Build & verification
 
-- `.\gradlew.bat build` — the primary build command (Gradle 9.9.3 wrapper + Fabric Loom 1.19.7,
-  non-remap). `build.sh` is the alternate plain-javac build; both produce the same jar name.
-- Output: `build/axiom-worldedit-tools-0.3.0+mc26.3.jar` (also in `build/libs/`). The copy in
-  `build/` is what `publish/build.gradle.kts` uploads — keep the name/version formula identical
-  in both paths.
-- Version & mod metadata come ONLY from `mod.properties` (`mod_version`, `minecraft_version`,
-  author, links, platform ids), read by `build.gradle`, `build.sh` and `publish/`. Never hardcode
+- `.\gradlew.bat buildAndCollect` — the primary build: builds all 8 nodes (1.20.1, 1.21.1,
+  1.21.4, 1.21.8, 1.21.11, 26.1, 26.2, 26.3; Gradle 9.9.3 wrapper + Stonecutter 0.10.1 +
+  loom-back-compat 0.4.3 + Loom 1.19.7) and copies every jar into `build/release/`. A single
+  node: `.\gradlew.bat :<mc>:build` (e.g. `:26.3:build`); the ACTIVE version for the IDE /
+  preprocessor is set in `stonecutter.gradle.kts` (`stonecutter active "26.3"`).
+- `build.sh` is the alternate plain-javac build for 26.3 only; the multi-version path is
+  `buildAndCollect`. Both produce the same jar name formula.
+- Output: `build/release/axiom-worldedit-tools-<mod_version>+mc<mc>.jar` (node jars also land in
+  `versions/<mc>/build/libs/`). `publish/build.gradle.kts` uploads those jars; keep the
+  name/version formula identical everywhere (`mod.properties` + `stonecutter.properties.toml`).
+- Version & mod metadata: `mod.properties` (`mod_version`, author, links, platform ids — read by
+  `build.sh` and `publish/`) and `stonecutter.properties.toml` (`mod.version` mirrors
+  `mod_version`, plus per-node deps: Fabric API, WorldEdit range, jar file names). Never hardcode
   a version anywhere else.
 - NEVER run `installToPrism` or copy the jar into a live game instance unless the user explicitly asks.
-- After building, verify GPL-3.0 compliance — zero shaded Axiom/WorldEdit classes:
-  `tar -tf build/axiom-worldedit-tools-0.3.0+mc26.3.jar | Select-String "com/(moulberry|sk89q|enginehub)"`
+- After building, verify GPL-3.0 compliance — zero shaded Axiom/WorldEdit classes, per jar:
+  `tar -tf build/release/axiom-worldedit-tools-<ver>+mc<mc>.jar | Select-String "com/(moulberry|sk89q|enginehub)"`
   must print nothing. Only `dev/axiomwegui/**`, `assets/axiom_worldedit_gui/**`, fabric.mod.json,
   mixin configs and `LICENSE_axiom_worldedit_gui` may be inside.
-- Axiom/WorldEdit compile against local jars in `libs/` (`gradle.properties: axiomJar/worldeditJar`);
-  `libs/` and `build/` are gitignored and must never be committed or bundled.
+- Axiom/WorldEdit compile against per-node local jars in `libs/<mc>/` (16 closed jars; checksums
+  in docs/MULTIVERSION_PLAN.md §1.1); `libs/`, `versions/`, `build/` are gitignored and must
+  never be committed or bundled.
+- Version-sensitive code goes through the compat helpers (`dev.axiomwegui.compat.McNbt/McLevels/
+  McBlocks/McRegistry/McInventory/McItemName`, `dev.axiomwegui.we.WePlatform/WeWorlds/WeNbt/
+  WeIds/WePlacement`) or Stonecutter `//?` branches (boundaries in docs/MULTIVERSION_PLAN.md §4).
+  Keep UI/journal/brush files free of inline `//?` clutter where a helper covers it.
 
 ## Hard invariants
 

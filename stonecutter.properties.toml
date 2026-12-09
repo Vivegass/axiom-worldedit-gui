@@ -1,0 +1,82 @@
+# Centralized metadata for every build node (see stonecutter.properties.toml docs:
+# https://stonecutter.kikugie.dev/wiki/config/properties). Per-version values live in the
+# ["<version>"] tables below; everything else is shared.
+# NOTE: mod.version / author / links mirror mod.properties (kept in sync manually).
+mod.id = "axiom_worldedit_gui"
+# Jar/file name stem (fabric.mod.json `id` keeps the underscore form above).
+mod.artifact = "axiom-worldedit-tools"
+mod.name = "Axiom: WorldEdit Tools"
+mod.version = "0.4.0"
+mod.author = "Vivegass"
+mod.homepage = "https://modrinth.com/mod/axiom-worldedit-tools"
+mod.sources = "https://github.com/Vivegass/axiom-worldedit-gui"
+mod.issues = "https://github.com/Vivegass/axiom-worldedit-gui/issues"
+mod.description = "Use WorldEdit from inside the Axiom editor: a WorldEdit menu, forms for every command, WorldEdit brushes as an Axiom tool, Axiom selections in WorldEdit, and one undo history (Ctrl+Z) for both. Singleplayer only."
+
+deps.fabric_loader = "0.20.1"
+deps.axiom = ">=6.1.5 <6.3"
+# Fabric Loom version applied by loom-back-compat to every node
+# (remap variant for 1.20.1-1.21.11, plain variant for 26.1+).
+loomx.loom_version = "1.19.7"
+
+# WorldEdit is not on any reachable Maven: every node compiles against the official
+# Fabric build for its Minecraft line, pinned as the newest build available for it
+# (see docs/MULTIVERSION_PLAN.md section 1.1/1.2). Both closed jars live in
+# libs/<mc>/ next to the build files; they are never bundled into the output jar.
+
+["1.20.1"]
+# fabric.mod.json `minecraft` dependency range
+mod.mc_compat = ">=1.20.1 <1.20.2"
+deps.fabric_api = "0.92.13+1.20.1"
+deps.worldedit = ">=7.2.15 <7.3"
+deps.axiom_file = "Axiom-6.2.0-for-MC1.20.1.jar"
+deps.worldedit_file = "worldedit-mod-7.2.15.jar"
+
+["1.21.1"]
+mod.mc_compat = ">=1.21.1 <1.21.2"
+deps.fabric_api = "0.116.19+1.21.1"
+deps.worldedit = ">=7.3.8 <7.4"
+deps.axiom_file = "Axiom-6.2.0-for-MC1.21.1.jar"
+deps.worldedit_file = "worldedit-mod-7.3.8.jar"
+
+["1.21.4"]
+mod.mc_compat = ">=1.21.4 <1.21.5"
+deps.fabric_api = "0.119.4+1.21.4"
+deps.worldedit = ">=7.3.11 <7.4"
+deps.axiom_file = "Axiom-6.2.0-for-MC1.21.4.jar"
+deps.worldedit_file = "worldedit-mod-7.3.11.jar"
+
+["1.21.8"]
+mod.mc_compat = ">=1.21.8 <1.21.9"
+deps.fabric_api = "0.136.1+1.21.8"
+deps.worldedit = ">=7.3.16 <7.4"
+deps.axiom_file = "Axiom-6.2.0-for-MC1.21.8.jar"
+deps.worldedit_file = "worldedit-mod-7.3.16.jar"
+
+["1.21.11"]
+mod.mc_compat = ">=1.21.11 <1.22"
+deps.fabric_api = "0.141.7+1.21.11"
+deps.worldedit = ">=7.4.2 <7.5"
+deps.axiom_file = "Axiom-6.2.0-for-MC1.21.11.jar"
+deps.worldedit_file = "worldedit-mod-7.4.2.jar"
+
+["26.1"]
+mod.mc_compat = ">=26.1 <26.2"
+deps.fabric_api = "0.155.4+26.1.2"
+deps.worldedit = ">=7.4.3 <7.5"
+deps.axiom_file = "Axiom-6.2.0-for-MC26.1.jar"
+deps.worldedit_file = "worldedit-mod-7.4.3.jar"
+
+["26.2"]
+mod.mc_compat = ">=26.2 <26.3"
+deps.fabric_api = "0.161.1+26.2"
+deps.worldedit = ">=7.4.5 <7.5"
+deps.axiom_file = "Axiom-6.2.0-for-MC26.2.jar"
+deps.worldedit_file = "worldedit-mod-7.4.5.jar"
+
+["26.3"]
+mod.mc_compat = ">=26.3 <27"
+deps.fabric_api = "0.166.2+26.3"
+deps.worldedit = ">=7.4.6 <7.5"
+deps.axiom_file = "Axiom-6.2.0-for-MC26.3.jar"
+deps.worldedit_file = "worldedit-mod-7.4.6.jar"

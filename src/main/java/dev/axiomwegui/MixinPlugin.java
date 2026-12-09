@@ -35,7 +35,10 @@ public final class MixinPlugin implements IMixinConfigPlugin {
         Map.entry("EditorUIMixin", List.of("ui")),
         Map.entry("EraseBuilderToolMixin", List.of("commands")),
         Map.entry("LevelChunkSectionMixin", List.of("journal")),
-        Map.entry("LevelDelegateProxyMixin", List.of("journal")),
+        // Only the tree-feature setBlockAndUpdate capture depends on this mixin. WorldEdit 7.2.15
+        // (MC 1.20.1) has no stand-in level at all: that is normal there (see EXPECTS_JOURNAL_PROXY),
+        // not a degraded subsystem.
+        Map.entry("LevelDelegateProxyMixin", List.of("journal.proxy")),
         Map.entry("LevelSetBlockMixin", List.of("journal")),
         Map.entry("LocalSessionMixin", List.of("journal", "tools", "brush", "clicktools")),
         Map.entry("MainMenuBarMixin", List.of("ui")),
@@ -60,7 +63,21 @@ public final class MixinPlugin implements IMixinConfigPlugin {
         "LevelDelegateProxyMixin", List.of("method:setBlock")
     );
 
-    private MixinPlugin() {
+    /**
+     * Whether this WorldEdit line has the server-level delegate proxy the tree/feature capture hooks.
+     * It appeared in WorldEdit 7.3 (MC 1.21.1); on 1.20.1 (7.2.15) its absence is expected and must not
+     * be reported as a degraded subsystem in the menu.
+     */
+    private static final String MISSING_PROXY_OK_MIXIN = "LevelDelegateProxyMixin";
+    //? if >=1.21.1 {
+    private static final boolean EXPECTS_JOURNAL_PROXY = true;
+    //?} else {
+    //private static final boolean EXPECTS_JOURNAL_PROXY = false;
+    //?}
+
+    // Public no-arg constructor: Sponge Mixin instantiates the config plugin reflectively, and a
+    // private constructor makes it fail with IllegalAccessException at startup.
+    public MixinPlugin() {
     }
 
     /** A hook ran: its subsystem works, unless it was already turned off. */
@@ -111,6 +128,10 @@ public final class MixinPlugin implements IMixinConfigPlugin {
             return true;
         }
         if (!classPresent(targetClassName)) {
+            if (name.equals(MISSING_PROXY_OK_MIXIN) && !EXPECTS_JOURNAL_PROXY) {
+                // WorldEdit 7.2.15 has no delegate proxy by design: skip silently, journal stays healthy.
+                return false;
+            }
             for (String subsystem : subsystems) {
                 degrade(subsystem, targetClassName + " was not found");
             }

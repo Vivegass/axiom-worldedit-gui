@@ -7,17 +7,14 @@ import com.moulberry.axiom.world_modification.CompressedBlockEntity;
 import com.sk89q.worldedit.EmptyClipboardException;
 import com.sk89q.worldedit.LocalSession;
 import com.sk89q.worldedit.WorldEdit;
-import com.sk89q.worldedit.coremc.internal.NBTConverter;
 import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.extent.clipboard.BlockArrayClipboard;
 import com.sk89q.worldedit.extent.transform.BlockTransformExtent;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.math.transform.Transform;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.session.ClipboardHolder;
-import com.sk89q.worldedit.util.concurrency.LazyReference;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
@@ -35,7 +32,6 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.state.BlockState;
-import org.enginehub.linbus.tree.LinCompoundTag;
 
 /**
  * Copies the clipboard between Axiom and WorldEdit. Axiom keeps clipboard blocks around (0,0,0) at the
@@ -116,12 +112,19 @@ public final class ClipboardBridge {
             BlockArrayClipboard clipboard = new BlockArrayClipboard(new CuboidRegion(
                 BlockVector3.at(min.getX(), min.getY(), min.getZ()), BlockVector3.at(max.getX(), max.getY(), max.getZ())));
             clipboard.setOrigin(BlockVector3.ZERO);
-            FabricAdapter adapter = FabricAdapter.get();
             for (Block b : blocks) {
-                com.sk89q.worldedit.world.block.BlockState weState = adapter.fromNativeBlockState(b.state());
-                BaseBlock base = b.nbt() == null ? weState.toBaseBlock()
-                    : weState.toBaseBlock(LazyReference.computed(NBTConverter.fromNative(b.nbt())));
+                com.sk89q.worldedit.world.block.BlockState weState = WePlatform.weState(b.state());
+                BaseBlock base = b.nbt() == null ? weState.toBaseBlock() : WeNbt.withNbt(weState, b.nbt());
+                // WorldEdit 7.2.15 declares the checked WorldEditException on setBlock.
+                //? if >=1.21.1 {
                 clipboard.setBlock(BlockVector3.at(b.x(), b.y(), b.z()), base);
+                //?} else {
+                //try {
+                //    clipboard.setBlock(BlockVector3.at(b.x(), b.y(), b.z()), base);
+                //} catch (com.sk89q.worldedit.WorldEditException e) {
+                //    throw new RuntimeException(e);
+                //}
+                //?}
             }
             session.setClipboard(new ClipboardHolder(clipboard));
             return Tr.t("clipboard.to_worldedit_done", blocks.size());
@@ -144,7 +147,6 @@ public final class ClipboardBridge {
             com.sk89q.worldedit.extent.clipboard.Clipboard clipboard = holder.getClipboard();
             Transform transform = holder.getTransform();
             BlockVector3 origin = clipboard.getOrigin();
-            FabricAdapter adapter = FabricAdapter.get();
             List<Block> out = new ArrayList<>();
             for (BlockVector3 pos : clipboard.getRegion()) {
                 BaseBlock block = clipboard.getFullBlock(pos);
@@ -157,15 +159,14 @@ public final class ClipboardBridge {
                     rel = moved.round().toBlockPoint();
                     block = BlockTransformExtent.transform(block, transform);
                 }
-                CompoundTag nbt = null;
-                LazyReference<LinCompoundTag> ref = block.getNbtReference();
-                if (ref != null && ref.getValue() != null) {
-                    nbt = NBTConverter.toNative(ref.getValue());
+                CompoundTag nbt = WeNbt.nbtOf(block);
+                if (nbt != null) {
                     for (String key : new String[] {"id", "Id", "x", "y", "z", "Pos", "keepPacked"}) {
                         nbt.remove(key);
                     }
                 }
-                out.add(new Block(rel.x(), rel.y(), rel.z(), adapter.toNativeBlockState(block.toImmutableState()), nbt));
+                out.add(new Block(rel.getX(), rel.getY(), rel.getZ(),
+                    WePlatform.blockState(block.toImmutableState()), nbt));
             }
             blocksFuture.complete(out);
             return null;
@@ -232,7 +233,7 @@ public final class ClipboardBridge {
                 if (serverPlayer == null) {
                     message = Tr.t("status.no_player");
                 } else {
-                    Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+                    Player actor = WePlatform.player(serverPlayer);
                     message = task.run(actor, WorldEdit.getInstance().getSessionManager().get(actor));
                 }
             } catch (Throwable t) {

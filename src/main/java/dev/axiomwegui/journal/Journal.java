@@ -7,21 +7,22 @@ import com.moulberry.axiom.world_modification.CompressedBlockEntity;
 import com.moulberry.axiom.world_modification.HistoryEntry;
 import com.sk89q.worldedit.EditSession;
 import com.sk89q.worldedit.LocalSession;
-import com.sk89q.worldedit.coremc.internal.CoreMcWorld;
-import com.sk89q.worldedit.coremc.internal.NBTConverter;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.history.change.BiomeChange3D;
 import com.sk89q.worldedit.history.change.BlockChange;
 import com.sk89q.worldedit.history.change.Change;
 import com.sk89q.worldedit.math.BlockVector3;
-import com.sk89q.worldedit.util.concurrency.LazyReference;
 import com.sk89q.worldedit.world.biome.BiomeType;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.GuiConfig;
+import dev.axiomwegui.compat.McBlocks;
 import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.Singleplayer;
+import dev.axiomwegui.we.WeIds;
+import dev.axiomwegui.we.WePlatform;
 import dev.axiomwegui.we.WeResult;
+import dev.axiomwegui.we.WeWorlds;
+import dev.axiomwegui.we.WeNbt;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.ByteArrayOutputStream;
@@ -29,15 +30,12 @@ import java.util.Iterator;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.RandomSource;
-import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.state.BlockState;
-import org.enginehub.linbus.tree.LinCompoundTag;
 
 /**
  * The shared undo history. When WorldEdit is about to remember an edit in its own history, the edit is
@@ -187,13 +185,13 @@ public final class Journal {
         while (forward.hasNext()) {
             Change change = forward.next();
             if (change instanceof BiomeChange3D biome) {
-                BlockVector3 p = biome.position();
-                long key = BlockPos.asLong(p.x() >> 2, p.y() >> 2, p.z() >> 2);
+                BlockVector3 p = biome.getPosition();
+                long key = BlockPos.asLong(p.getX() >> 2, p.getY() >> 2, p.getZ() >> 2);
                 BiomeType[] pair = biomes.get(key);
                 if (pair == null) {
-                    biomes.put(key, new BiomeType[] {biome.previous(), biome.current()});
+                    biomes.put(key, new BiomeType[] {biome.getPrevious(), biome.getCurrent()});
                 } else {
-                    pair[1] = biome.current();
+                    pair[1] = biome.getCurrent();
                 }
                 continue;
             }
@@ -201,22 +199,22 @@ public final class Journal {
                 // Entities: Axiom's history cannot restore them.
                 return new Collected(changes, biomes, true);
             }
-            BlockVector3 p = block.position();
-            long key = BlockPos.asLong(p.x(), p.y(), p.z());
+            BlockVector3 p = block.getPosition();
+            long key = BlockPos.asLong(p.getX(), p.getY(), p.getZ());
             BaseBlock[] pair = changes.get(key);
             if (pair == null) {
-                changes.put(key, new BaseBlock[] {null, block.current()});
+                changes.put(key, new BaseBlock[] {null, block.getCurrent()});
             } else {
-                pair[1] = block.current();
+                pair[1] = block.getCurrent();
             }
         }
         Iterator<Change> backward = editSession.getChangeSet().backwardIterator();
         while (backward.hasNext()) {
             if (backward.next() instanceof BlockChange block) {
-                BlockVector3 p = block.position();
-                BaseBlock[] pair = changes.get(BlockPos.asLong(p.x(), p.y(), p.z()));
+                BlockVector3 p = block.getPosition();
+                BaseBlock[] pair = changes.get(BlockPos.asLong(p.getX(), p.getY(), p.getZ()));
                 if (pair != null) {
-                    pair[0] = block.previous();
+                    pair[0] = block.getPrevious();
                 }
             }
         }
@@ -262,8 +260,6 @@ public final class Journal {
                                          Long2ObjectLinkedOpenHashMap<BiomeType[]> biomes,
                                          CommandContext ctx, ServerLevel level,
                                          Long2ObjectLinkedOpenHashMap<BlockState> capturedBefore) {
-        FabricAdapter adapter = FabricAdapter.get();
-        int captured = 0;
         if (level != null && capturedBefore != null) {
             for (Long2ObjectLinkedOpenHashMap.Entry<BlockState> entry : capturedBefore.long2ObjectEntrySet()) {
                 long key = entry.getLongKey();
@@ -273,9 +269,8 @@ public final class Journal {
                 BlockState now = level.getBlockState(BlockPos.of(key));
                 if (!now.equals(entry.getValue())) {
                     changes.put(key, new BaseBlock[] {
-                        adapter.fromNativeBlockState(entry.getValue()).toBaseBlock(),
-                        adapter.fromNativeBlockState(now).toBaseBlock()});
-                    captured++;
+                        WePlatform.weState(entry.getValue()).toBaseBlock(),
+                        WePlatform.weState(now).toBaseBlock()});
                 }
             }
         }
@@ -300,12 +295,12 @@ public final class Journal {
             int x = BlockPos.getX(key);
             int y = BlockPos.getY(key);
             int z = BlockPos.getZ(key);
-            put(backwards, x, y, z, entry.getValue()[0], adapter, scratch);
-            put(forwards, x, y, z, entry.getValue()[1], adapter, scratch);
+            put(backwards, x, y, z, entry.getValue()[0], scratch);
+            put(forwards, x, y, z, entry.getValue()[1], scratch);
         }
         int reshaped = 0;
         for (Long2ObjectLinkedOpenHashMap.Entry<BlockState[]> entry
-            : neighbourShapes(level, changes, adapter).long2ObjectEntrySet()) {
+            : neighbourShapes(level, changes).long2ObjectEntrySet()) {
             long key = entry.getLongKey();
             int x = BlockPos.getX(key);
             int y = BlockPos.getY(key);
@@ -340,7 +335,7 @@ public final class Journal {
 
     /** The native level behind an edit session's world, or null for non-Minecraft worlds. */
     private static ServerLevel levelOf(EditSession editSession) {
-        return editSession.getWorld() instanceof CoreMcWorld world ? world.getWorld() : null;
+        return WeWorlds.serverLevel(editSession.getWorld());
     }
 
     /**
@@ -361,9 +356,10 @@ public final class Journal {
         }
         CommandContext ctx = CommandContext.current();
         if (isMerging()) {
-            if (editSession.size() == 0) {
-                return true;
-            }
+            // Always collect, even when size() is 0 right now: the session may still be buffered in
+            // WorldEdit's reorder/batching extents (the change set fills on flush, which happens at
+            // close) and dropping it here would silently lose the whole dab from Ctrl+Z. An empty
+            // session contributes nothing when the stroke is merged.
             mergeSessions.add(editSession);
             if (ctx != null) {
                 ctx.journal = WeResult.Journal.AXIOM;
@@ -416,22 +412,18 @@ public final class Journal {
         }
     }
 
-    private static void put(BlockBuffer buffer, int x, int y, int z, BaseBlock block, FabricAdapter adapter,
+    private static void put(BlockBuffer buffer, int x, int y, int z, BaseBlock block,
                             ByteArrayOutputStream scratch) {
-        BlockState state = adapter.toNativeBlockState(block.toImmutableState());
+        BlockState state = WePlatform.blockState(block.toImmutableState());
         buffer.set(x, y, z, state);
-        LazyReference<LinCompoundTag> nbt = block.getNbtReference();
-        if (nbt != null) {
-            LinCompoundTag value = nbt.getValue();
-            if (value != null) {
-                CompoundTag tag = NBTConverter.toNative(value);
-                // Axiom stores only the block entity's own data, like a schematic does.
-                for (String key : new String[] {"id", "Id", "x", "y", "z", "Pos", "keepPacked"}) {
-                    tag.remove(key);
-                }
-                scratch.reset();
-                buffer.putBlockEntity(x, y, z, CompressedBlockEntity.compress(tag, scratch));
+        CompoundTag tag = WeNbt.nbtOf(block);
+        if (tag != null) {
+            // Axiom stores only the block entity's own data, like a schematic does.
+            for (String key : new String[] {"id", "Id", "x", "y", "z", "Pos", "keepPacked"}) {
+                tag.remove(key);
             }
+            scratch.reset();
+            buffer.putBlockEntity(x, y, z, CompressedBlockEntity.compress(tag, scratch));
         }
     }
 
@@ -451,7 +443,7 @@ public final class Journal {
      * @return position to {before, after}
      */
     private static Long2ObjectLinkedOpenHashMap<BlockState[]> neighbourShapes(
-            ServerLevel level, Long2ObjectLinkedOpenHashMap<BaseBlock[]> changes, FabricAdapter adapter) {
+            ServerLevel level, Long2ObjectLinkedOpenHashMap<BaseBlock[]> changes) {
         Long2ObjectLinkedOpenHashMap<BlockState[]> out = new Long2ObjectLinkedOpenHashMap<>();
         if (level == null || changes.size() > MAX_NEIGHBOUR_CHECK) {
             return out;
@@ -481,11 +473,11 @@ public final class Journal {
                     if (pair == null) {
                         continue;
                     }
-                    BlockState old = adapter.toNativeBlockState(pair[0].toImmutableState());
-                    BlockState now = adapter.toNativeBlockState(pair[1].toImmutableState());
+                    BlockState old = WePlatform.blockState(pair[0].toImmutableState());
+                    BlockState now = WePlatform.blockState(pair[1].toImmutableState());
                     BlockPos fixed = neighbour.immutable();
-                    before = before.updateShape(level, level, fixed, towards, next.immutable(), old, random);
-                    expected = expected.updateShape(level, level, fixed, towards, next.immutable(), now, random);
+                    before = McBlocks.updateShape(before, level, fixed, towards, next.immutable(), old, random);
+                    expected = McBlocks.updateShape(expected, level, fixed, towards, next.immutable(), now, random);
                 }
                 if (!before.equals(current) && expected.equals(current)) {
                     out.put(neighbourKey, new BlockState[] {before, current});
@@ -515,7 +507,7 @@ public final class Journal {
     }
 
     private static ResourceKey<Biome> biomeKey(BiomeType biome) {
-        return ResourceKey.create(Registries.BIOME, Identifier.parse(biome.id()));
+        return WeIds.biomeKey(biome);
     }
 
     private static String shorten(String command) {

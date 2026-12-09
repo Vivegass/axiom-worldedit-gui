@@ -2,7 +2,6 @@ package dev.axiomwegui.mixin;
 
 import com.sk89q.worldedit.LocalSession;
 import com.sk89q.worldedit.WorldEdit;
-import com.sk89q.worldedit.coremc.internal.CoreMcWorld;
 import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.event.platform.CommandEvent;
 import com.sk89q.worldedit.extension.platform.PlatformCommandManager;
@@ -14,6 +13,7 @@ import dev.axiomwegui.selection.SelectionSync;
 import dev.axiomwegui.we.AsyncOutput;
 import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.Singleplayer;
+import dev.axiomwegui.we.WeWorlds;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.state.BlockState;
@@ -50,8 +50,9 @@ public abstract class PlatformCommandManagerMixin {
                     LocalSession session = WorldEdit.getInstance().getSessionManager().get(player);
                     SelectionSync.beforeCommand(session, player.getWorld(), ctx);
                     // Capture the command's world writes that bypass its edit session.
-                    if (player.getWorld() instanceof CoreMcWorld world) {
-                        WorldCapture.begin(world.getWorld());
+                    ServerLevel level = WeWorlds.serverLevel(player.getWorld());
+                    if (level != null) {
+                        WorldCapture.begin(level);
                     }
                 }
             } catch (RuntimeException e) {
@@ -71,7 +72,7 @@ public abstract class PlatformCommandManagerMixin {
                 // Leftover capture content: blocks the command changed after (or entirely outside) the
                 // remember of its edit session. Feature/structure generation lands here when the
                 // command's session itself recorded nothing to remember.
-                ServerLevel level = player.getWorld() instanceof CoreMcWorld world ? world.getWorld() : null;
+                ServerLevel level = WeWorlds.serverLevel(player.getWorld());
                 Long2ObjectLinkedOpenHashMap<BlockState> leftover = WorldCapture.end();
                 if (level != null && leftover != null && !leftover.isEmpty() && !WorldCapture.wasConsumed()) {
                     try {

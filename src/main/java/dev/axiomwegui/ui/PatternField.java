@@ -14,7 +14,7 @@ import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import dev.axiomwegui.compat.McRegistry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -185,7 +185,7 @@ public final class PatternField {
                 return false;
             }
             try {
-                states.add(BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, block, false).blockState());
+                states.add(McRegistry.parseBlockState(block));
             } catch (Exception e) {
                 return false;
             }
@@ -262,7 +262,7 @@ public final class PatternField {
                 continue;
             }
             try {
-                BlockState state = BlockStateParser.parseForBlock(BuiltInRegistries.BLOCK, block, false).blockState();
+                BlockState state = McRegistry.parseBlockState(block);
                 String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
                 BlockState defaults = state.getBlock().defaultBlockState();
                 List<String> props = new ArrayList<>();

@@ -17,9 +17,15 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Three hooks into the player's WorldEdit session: edits go to the shared (Axiom) undo history, a brush
+ * Hooks into the player's WorldEdit session: edits go to the shared (Axiom) undo history, a brush
  * set up by the addon's brush tool is kept by the addon instead of being bound to the item in hand, and a
  * non-brush tool set up by the addon's click tool is kept by the addon the same way.
+ *
+ * <p>Brush capture: WorldEdit 7.3 (MC 1.21.1) builds brushes through {@code LocalSession.forceBrush},
+ * which is intercepted before it binds anything. WorldEdit 7.2.15 (MC 1.20.1) has no such method —
+ * there the brush binds itself to the addon's dummy hand item through {@code getBrushTool} ->
+ * {@code setTool}, and {@code BrushBackend.Capture} picks it up from the session once the command has
+ * configured it (see {@code restoreHand}); no injection cancels the binding itself.</p>
  */
 @Mixin(value = LocalSession.class, remap = false)
 public abstract class LocalSessionMixin {
@@ -50,6 +56,14 @@ public abstract class LocalSessionMixin {
         }
     }
 
+    /**
+     * WorldEdit 7.3+: the brush command hands the brush over right before it is bound to an item;
+     * while a capture runs, the addon keeps it instead. The {@code new BrushTool(brush, permission)}
+     * constructor is also a 7.3 addition. This is the ONLY brush capture on 1.21.1-26.3 (verified
+     * in-game on 26.3 in WorldEdit Tools 0.3.0): the returned tool is the very instance the command
+     * then configures with setFill/setSize.
+     */
+    //? if >=1.21.1 {
     @Inject(method = "forceBrush", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$captureBrush(ItemType item, Brush brush, String permission,
                                          CallbackInfoReturnable<BrushTool> cir) {
@@ -64,11 +78,18 @@ public abstract class LocalSessionMixin {
             MixinPlugin.degrade("brush", t);
         }
     }
+    //?}
 
     /**
      * While a {@code /tool} command started by the addon runs, the tool it constructs goes to
      * {@link ClickToolBackend} instead of being bound to the item in hand. Cancelling the binding also
      * skips WorldEdit's check that the item is not a block, which the addon's editor tool does not need.
+     *
+     * <p>Brushes never come through here: on 1.21.1+ the {@code forceBrush} hook above captures before
+     * {@code forceBrush}'s own {@code setTool} call can run, and on 1.20.1 (WorldEdit 7.2.15) the brush
+     * binds itself to the addon's dummy item through {@code getBrushTool} -> {@code setTool} and is
+     * captured from the session afterwards (see {@code BrushBackend.Capture}) — cancelling here would
+     * break exactly that binding.</p>
      */
     @Inject(method = "setTool", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$captureTool(ItemType item, com.sk89q.worldedit.command.tool.Tool tool, CallbackInfo ci) {

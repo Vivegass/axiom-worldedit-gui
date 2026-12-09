@@ -11,23 +11,25 @@ import com.sk89q.worldedit.command.tool.DoubleActionBlockTool;
 import com.sk89q.worldedit.command.tool.QueryTool;
 import com.sk89q.worldedit.command.tool.StackTool;
 import com.sk89q.worldedit.command.tool.Tool;
+import com.sk89q.worldedit.command.tool.TreePlanter;
 import com.sk89q.worldedit.command.tool.AreaPickaxe;
 import com.sk89q.worldedit.command.tool.RecursivePickaxe;
 import com.sk89q.worldedit.command.tool.SinglePickaxe;
-import com.sk89q.worldedit.coremc.internal.CoreMcWorld;
 import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.extension.platform.Capability;
 import com.sk89q.worldedit.extension.platform.Platform;
 import com.sk89q.worldedit.extension.platform.PlatformManager;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.math.BlockVector3;
-import com.sk89q.worldedit.session.request.Request;
 import com.sk89q.worldedit.util.HandSide;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import com.sk89q.worldedit.world.item.ItemType;
 import com.sk89q.worldedit.world.item.ItemTypes;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
+import dev.axiomwegui.compat.McInventory;
+import dev.axiomwegui.compat.McItemName;
+import dev.axiomwegui.compat.McLevels;
+import dev.axiomwegui.compat.McRegistry;
 import dev.axiomwegui.journal.Journal;
 import dev.axiomwegui.journal.WorldCapture;
 import dev.axiomwegui.ui.ClickToolsSection;
@@ -35,7 +37,10 @@ import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.Console;
 import dev.axiomwegui.we.DirectBackend;
 import dev.axiomwegui.we.Singleplayer;
+import dev.axiomwegui.we.WePlatform;
+import dev.axiomwegui.we.WeRequest;
 import dev.axiomwegui.we.WeResult;
+import dev.axiomwegui.we.WeWorlds;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.reflect.Field;
@@ -50,11 +55,8 @@ import java.util.function.Function;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -113,6 +115,21 @@ public final class ClickToolBackend {
     private static LongOpenHashSet strokeModified = null;
     /** Server thread: before-states captured outside WorldEdit during the open stroke. */
     private static Long2ObjectLinkedOpenHashMap<BlockState> strokeCaptured = null;
+    /**
+     * Server thread: the stacker stroke's locked face and the coordinate of the clicked plane along
+     * that face's axis. Any later dab must hit the same face and must not lie ahead of that plane in
+     * the extrusion direction, so a stroke can never chain onto the column it just extruded,
+     * regardless of client/server chunk latency.
+     */
+    private static Direction strokeAnchorFace = null;
+    private static int strokeAnchorPlane = 0;
+    /** Server thread: ground positions of the trees planted in the open stroke (minimum spacing). */
+    private static LongOpenHashSet strokeTreeAnchors = null;
+    /** Server thread: last WorldEdit message shown for the stroke, so repeats are not spammed. */
+    private static String strokeLastMessage = null;
+
+    /** Minimum squared distance between two trees of one held drag (4 blocks apart). */
+    private static final int TREE_MIN_DIST_SQ = 16;
 
     /** {@code BlockDataCyler.selectedProperties}, read reflectively for the radius cycler; may be null. */
     private static final Field CYCLER_PROPERTIES = findCyclerProperties();
@@ -369,7 +386,7 @@ public final class ClickToolBackend {
             try {
                 ServerPlayer serverPlayer = server.getPlayerList().getPlayer(uuid);
                 if (serverPlayer != null) {
-                    Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+                    Player actor = WePlatform.player(serverPlayer);
                     LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
                     finishStrokeOnServer(actor, session);
                 }
@@ -394,8 +411,11 @@ public final class ClickToolBackend {
         strokeVisited = null;
         strokeModified = null;
         strokeCaptured = null;
+        strokeAnchorFace = null;
+        strokeTreeAnchors = null;
+        strokeLastMessage = null;
         String name = description == null ? "tool" : description;
-        ServerLevel level = actor.getWorld() instanceof CoreMcWorld world ? world.getWorld() : null;
+        ServerLevel level = WeWorlds.serverLevel(actor.getWorld());
         CommandContext.begin(name, true);
         try {
             Journal.endMerge(session, level, captured);
@@ -430,13 +450,41 @@ public final class ClickToolBackend {
             strokeVisited = new LongOpenHashSet();
             strokeModified = new LongOpenHashSet();
             strokeCaptured = new Long2ObjectLinkedOpenHashMap<>();
+            strokeAnchorFace = null;
+            strokeTreeAnchors = new LongOpenHashSet();
+            strokeLastMessage = null;
             strokeOpen = true;
         }
         // Skip dabs at positions this stroke already changed (see strokeModified) as well as repeats.
         if (strokeModified.contains(pos.asLong()) || !strokeVisited.add(pos.asLong())) {
             return;
         }
-        Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+        // Stacker: after the first dab the stroke is locked to the clicked face and plane. Dabs on
+        // another face or ahead of the plane in the extrusion direction are the just-created column
+        // (latency makes the client raycast hit it) and are skipped, so it cannot chain onto itself.
+        if (bound instanceof StackTool) {
+            int coord = pos.get(face.getAxis());
+            if (strokeAnchorFace == null) {
+                strokeAnchorFace = face;
+                strokeAnchorPlane = coord;
+            } else if (face != strokeAnchorFace
+                || (coord - strokeAnchorPlane) * stepAlong(face) > 0) {
+                return;
+            }
+        }
+        // Tree: one held stroke plants trees at least TREE_MIN_DIST_SQ apart; a fresh click (new
+        // stroke) may plant anywhere again. This also ignores raycasts that land on the canopy the
+        // stroke just generated right next to its trunk.
+        if (bound instanceof TreePlanter && strokeTreeAnchors != null) {
+            long key = pos.asLong();
+            for (long anchor : strokeTreeAnchors) {
+                if (blockDistanceSq(anchor, key) < TREE_MIN_DIST_SQ) {
+                    return;
+                }
+            }
+            strokeTreeAnchors.add(key);
+        }
+        Player actor = WePlatform.player(serverPlayer);
         if (!bound.canUse(actor)) {
             return;
         }
@@ -454,17 +502,37 @@ public final class ClickToolBackend {
             // Every position whose state actually moved joins strokeModified, so the next frame's
             // raycast over the just-created blocks (stacker extrusion, new tree, cycled sphere) can
             // never trigger the tool on them again within this stroke.
-            ServerLevel level = serverPlayer.level();
+            ServerLevel level = McLevels.serverLevel(serverPlayer);
             Long2ObjectLinkedOpenHashMap<BlockState> captured = WorldCapture.end();
             for (Long2ObjectLinkedOpenHashMap.Entry<BlockState> entry : captured.long2ObjectEntrySet()) {
                 long key = entry.getLongKey();
                 strokeCaptured.putIfAbsent(key, entry.getValue());
+                if (strokeModified.contains(key)) {
+                    // Already known from an earlier overlapping dab: skip the world read.
+                    continue;
+                }
                 if (!level.getBlockState(BlockPos.of(key)).equals(entry.getValue())) {
                     strokeModified.add(key);
                 }
             }
             CommandContext.end();
-            CommandContext.takeLast();
+            CommandContext done = CommandContext.takeLast();
+            // Forward WorldEdit's own feedback of this dab (e.g. deltree's "not a floating tree",
+            // max-block-changes) to our console instead of dropping it; identical repeats of one
+            // stroke are suppressed.
+            if (done != null && !done.lines.isEmpty()) {
+                List<WeResult.Line> lines = new ArrayList<>();
+                for (WeResult.Line line : done.lines) {
+                    if (!line.text().equals(strokeLastMessage)) {
+                        lines.add(line);
+                        strokeLastMessage = line.text();
+                    }
+                }
+                if (!lines.isEmpty()) {
+                    WeResult result = new WeResult(name, lines, done.journal, done.journaledBlocks);
+                    Minecraft.getInstance().execute(() -> Console.add(result));
+                }
+            }
         }
     }
 
@@ -488,7 +556,7 @@ public final class ClickToolBackend {
             });
             return;
         }
-        Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+        Player actor = WePlatform.player(serverPlayer);
         if (!bound.canUse(actor)) {
             return;
         }
@@ -529,10 +597,13 @@ public final class ClickToolBackend {
         com.sk89q.worldedit.util.Location location = new com.sk89q.worldedit.util.Location(
             actor.getWorld(), pos.getX(), pos.getY(), pos.getZ());
         com.sk89q.worldedit.util.Direction weFace = direction(face);
-        Request.runWithRequest(() -> {
-            Request request = Request.request();
-            request.setSession(session);
-            request.setWorld(actor.getWorld());
+        // Forget any session created earlier on this thread: the catch-all below must only see the
+        // one this action builds.
+        Journal.takeLastCreated();
+        // The dispatcher's request context, the way every WorldEdit version provides it. 7.4.3+ (26.x)
+        // keeps the request in a ScopedValue: Request.request() throws when none is bound, so the
+        // scope must come from runWithRequest. Older lines auto-create the ThreadLocal request.
+        WeRequest.withRequest(session, actor.getWorld(), () -> {
             try {
                 withStackerLimit(bound, session, () -> {
                     if (secondary) {
@@ -547,6 +618,21 @@ public final class ClickToolBackend {
                 });
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("WorldEdit tool action failed", t);
+            } finally {
+                // Undo safety net that does not depend on any single tool's remember call (the single
+                // pickaxe of WorldEdit 7.4.6 never remembers its own session): whatever session this
+                // action created and did not hand to LocalSession.remember is remembered here, inside
+                // the stroke merge of the click tool.
+                EditSession leftover = Journal.takeLastCreated();
+                if (leftover != null && !Journal.wasRemembered(leftover)) {
+                    try {
+                        if (leftover.size() > 0) {
+                            session.remember(leftover);
+                        }
+                    } catch (Throwable t) {
+                        AxiomWorldEditGui.LOGGER.warn("Could not remember the tool's edit session", t);
+                    }
+                }
             }
         });
     }
@@ -580,7 +666,7 @@ public final class ClickToolBackend {
                             continue;
                         }
                         BlockVector3 v = BlockVector3.at(center.getX() + dx, center.getY() + dy, center.getZ() + dz);
-                        if (modified != null && modified.contains(BlockPos.asLong(v.x(), v.y(), v.z()))) {
+                        if (modified != null && modified.contains(BlockPos.asLong(v.getX(), v.getY(), v.getZ()))) {
                             continue;
                         }
                         BaseBlock base = edit.getFullBlock(v);
@@ -615,7 +701,12 @@ public final class ClickToolBackend {
         com.sk89q.worldedit.registry.state.Property<?> property = null;
         Object current = null;
         for (Map.Entry<com.sk89q.worldedit.registry.state.Property<?>, Object> entry : base.getStates().entrySet()) {
+            // WorldEdit 7.4.2+ renamed Property.getName to name (MC 1.21.11 builds).
+            //? if >=1.21.11 {
             if (entry.getKey().name().equals(selected.name())) {
+            //?} else {
+            //if (entry.getKey().getName().equals(selected.getName())) {
+            //?}
                 property = entry.getKey();
                 current = entry.getValue();
                 break;
@@ -624,7 +715,12 @@ public final class ClickToolBackend {
         if (property == null || current == null) {
             return;
         }
+        // WorldEdit 7.4.2+ renamed Property.getName/getValues to name/values (MC 1.21.11 builds).
+        //? if >=1.21.11 {
         List values = property.values();
+        //?} else {
+        //List values = property.getValues();
+        //?}
         int index = values.indexOf(current);
         if (index < 0 || values.isEmpty()) {
             return;
@@ -649,6 +745,22 @@ public final class ClickToolBackend {
         }
     }
 
+    /** +1 when the face points towards increasing coordinates of its axis, -1 otherwise. */
+    private static int stepAlong(Direction face) {
+        return switch (face) {
+            case EAST, SOUTH, UP -> 1;
+            default -> -1;
+        };
+    }
+
+    /** Squared distance between two BlockPos packed as longs. */
+    private static int blockDistanceSq(long a, long b) {
+        int dx = BlockPos.getX(a) - BlockPos.getX(b);
+        int dy = BlockPos.getY(a) - BlockPos.getY(b);
+        int dz = BlockPos.getZ(a) - BlockPos.getZ(b);
+        return dx * dx + dy * dy + dz * dz;
+    }
+
     /** Native click face to WorldEdit's direction, for tools that build along the face (stacker). */
     private static com.sk89q.worldedit.util.Direction direction(net.minecraft.core.Direction face) {
         return switch (face) {
@@ -661,25 +773,30 @@ public final class ClickToolBackend {
         };
     }
 
+    /** The value of {@code property} on {@code state}, named the way {@code Property.getName} wants it. */
+    private static <T extends Comparable<T>> String valueName(BlockState state, Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
     /**
      * Server thread: everything {@code /tool info} should have shown, as plain strings. No world change;
      * all read methods only touch already loaded chunks.
      */
     private static BlockInfo inspect(ServerPlayer player, BlockPos pos) {
-        ServerLevel level = player.level();
+        ServerLevel level = McLevels.serverLevel(player);
         BlockState state = level.getBlockState(pos);
         String blockState;
         String properties;
         try {
-            Identifier id = BuiltInRegistries.BLOCK.getKey(state.getBlock());
+            String id = BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
             StringBuilder props = new StringBuilder();
-            for (Property.Value<?> value : state.getValues().toList()) {
+            for (Property<?> property : state.getProperties()) {
                 if (props.length() > 0) {
                     props.append(',');
                 }
-                props.append(value.property().getName()).append('=').append(value.valueName());
+                props.append(property.getName()).append('=').append(valueName(state, property));
             }
-            blockState = props.isEmpty() ? id.toString() : id + "[" + props + "]";
+            blockState = props.isEmpty() ? id : id + "[" + props + "]";
             properties = props.toString();
         } catch (Throwable t) {
             // StateHolder.toString is "Block{minecraft:x}[p=v,...]" on this Minecraft version: keep it
@@ -692,8 +809,7 @@ public final class ClickToolBackend {
         int skyLight = -1;
         String blockEntity = "";
         try {
-            biome = level.registryAccess().lookupOrThrow(Registries.BIOME)
-                .getKey(level.getBiome(pos).value()).toString();
+            biome = McRegistry.biomeId(level, pos);
             blockLight = level.getLightEngine().getLayerListener(LightLayer.BLOCK).getLightValue(pos);
             skyLight = level.getLightEngine().getLayerListener(LightLayer.SKY).getLightValue(pos);
             BlockEntity entity = level.getBlockEntity(pos);
@@ -749,7 +865,7 @@ public final class ClickToolBackend {
                 if (serverPlayer == null) {
                     result = error("superpickaxe off", Tr.t("status.no_player"));
                 } else {
-                    Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+                    Player actor = WePlatform.player(serverPlayer);
                     WorldEdit.getInstance().getSessionManager().get(actor).disableSuperPickAxe();
                     result = new WeResult("superpickaxe off", new ArrayList<>(List.of(
                         new WeResult.Line(Tr.t("tool.sp.off_done"), false))), WeResult.Journal.NONE, 0);
@@ -903,25 +1019,25 @@ public final class ClickToolBackend {
                     failure = Tr.t("status.no_player");
                     return;
                 }
-                Player actor = FabricAdapter.get().fromNativePlayer(player);
+                Player actor = WePlatform.player(player);
                 LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
                 type = pickType(actor, session);
                 if (type == null) {
                     return;
                 }
                 String body = line.startsWith("/tool ") ? line.substring("/tool ".length()) : line.substring(1);
-                stack = new ItemStack(FabricAdapter.get().toNativeItem(type));
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal(Tr.t("brush.item_name", body)));
+                stack = new ItemStack(WePlatform.item(type));
+                McItemName.setCustomName(stack, Component.literal(Tr.t("brush.item_name", body)));
                 inventory = player.getInventory();
-                previousHand = inventory.getSelectedItem();
+                previousHand = McInventory.selected(inventory);
                 handWasEmpty = previousHand.isEmpty();
-                if (!handWasEmpty && freeSlot(inventory) < 0) {
+                if (!handWasEmpty && McInventory.firstFreeSlot(inventory) < 0) {
                     // Nowhere to put the item back once the hand is taken: fail before touching anything.
                     failure = Tr.t("brush.give_full");
                     stack = null;
                     return;
                 }
-                inventory.setSelectedItem(stack);
+                McInventory.setSelected(inventory, stack);
                 player.inventoryMenu.sendAllDataToRemote();
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("Preparing the tool item failed", t);
@@ -929,7 +1045,7 @@ public final class ClickToolBackend {
                 if (inventory != null && stack != null) {
                     // The hand may already hold the tool stack: the player must not lose their item.
                     try {
-                        inventory.setSelectedItem(handWasEmpty ? ItemStack.EMPTY : previousHand);
+                        McInventory.setSelected(inventory, handWasEmpty ? ItemStack.EMPTY : previousHand);
                     } catch (RuntimeException e) {
                         AxiomWorldEditGui.LOGGER.warn("Could not give the main hand back", e);
                     }
@@ -948,13 +1064,13 @@ public final class ClickToolBackend {
             reserved.add(normalizeId(WorldEdit.getInstance().getConfiguration().wandItem));
             reserved.add(normalizeId(WorldEdit.getInstance().getConfiguration().navigationWand));
             for (ItemType candidate : POOL) {
-                if (reserved.contains(candidate.id()) || session.getTool(candidate) != null) {
+                if (reserved.contains(candidate.getId()) || session.getTool(candidate) != null) {
                     continue;
                 }
                 return candidate;
             }
             ItemType held = actor.getItemInHand(HandSide.MAIN_HAND).getType();
-            ItemType type = held.hasBlockType() || reserved.contains(held.id())
+            ItemType type = held.hasBlockType() || reserved.contains(held.getId())
                 ? ItemTypes.WOODEN_SHOVEL : held;
             Tool bound = session.getTool(type);
             if (bound != null) {
@@ -979,16 +1095,16 @@ public final class ClickToolBackend {
                     result.lines().add(new WeResult.Line(Tr.t("status.no_player"), true));
                     return;
                 }
-                Inventory inventory = player.getInventory();
                 boolean placedInHand = handWasEmpty;
                 int slot = -1;
                 if (!handWasEmpty) {
                     // The hand holds the tool stack: find its slot again (rarely, something could have
                     // taken it meanwhile), give the previous item back and move the stack there.
-                    slot = freeSlot(inventory);
+                    Inventory inventory = player.getInventory();
+                    slot = McInventory.firstFreeSlot(inventory);
                     if (slot >= 0) {
-                        if (inventory.getSelectedItem() == stack) {
-                            inventory.setSelectedItem(previousHand);
+                        if (McInventory.selected(inventory) == stack) {
+                            McInventory.setSelected(inventory, previousHand);
                         }
                         inventory.setItem(slot, stack);
                     } else {
@@ -1001,9 +1117,9 @@ public final class ClickToolBackend {
                     result.lines().add(new WeResult.Line(failure, true));
                     return;
                 }
-                String status = placedInHand ? Tr.t("tool.given_hand", type.id())
-                    : Inventory.isHotbarSlot(slot) ? Tr.t("tool.given_slot", type.id(), slot + 1)
-                    : Tr.t("tool.given_inventory", type.id());
+                String status = placedInHand ? Tr.t("tool.given_hand", type.getId())
+                    : Inventory.isHotbarSlot(slot) ? Tr.t("tool.given_slot", type.getId(), slot + 1)
+                    : Tr.t("tool.given_inventory", type.getId());
                 result.lines().add(new WeResult.Line(status, false));
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("Giving the tool item failed", t);
@@ -1021,9 +1137,9 @@ public final class ClickToolBackend {
                 }
                 Inventory inventory = player.getInventory();
                 if (handWasEmpty) {
-                    inventory.setSelectedItem(ItemStack.EMPTY);
-                } else if (inventory.getSelectedItem() == stack) {
-                    inventory.setSelectedItem(previousHand);
+                    McInventory.setSelected(inventory, ItemStack.EMPTY);
+                } else if (McInventory.selected(inventory) == stack) {
+                    McInventory.setSelected(inventory, previousHand);
                 }
                 player.inventoryMenu.sendAllDataToRemote();
             } catch (Throwable t) {
@@ -1038,16 +1154,6 @@ public final class ClickToolBackend {
             return "";
         }
         return id.contains(":") ? id : "minecraft:" + id;
-    }
-
-    /** The first free slot: hotbar first, then the main inventory; -1 when everything is full. */
-    private static int freeSlot(Inventory inventory) {
-        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
-            if (inventory.getItem(i).isEmpty()) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     // ------------------------------------------------------------------ misc
@@ -1072,7 +1178,7 @@ public final class ClickToolBackend {
             try {
                 ServerPlayer serverPlayer = server.getPlayerList().getPlayer(uuid);
                 if (serverPlayer != null) {
-                    value = body.apply(FabricAdapter.get().fromNativePlayer(serverPlayer));
+                    value = body.apply(WePlatform.player(serverPlayer));
                 }
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.warn("WorldEdit tool query failed", t);
@@ -1102,6 +1208,9 @@ public final class ClickToolBackend {
                     strokeVisited = null;
                     strokeModified = null;
                     strokeCaptured = null;
+                    strokeAnchorFace = null;
+                    strokeTreeAnchors = null;
+                    strokeLastMessage = null;
                 }
                 tool = null;
                 description = null;

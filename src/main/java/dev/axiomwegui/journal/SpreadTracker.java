@@ -3,6 +3,7 @@ package dev.axiomwegui.journal;
 import com.moulberry.axiom.world_modification.BlockBuffer;
 import com.moulberry.axiom.world_modification.BlockOrBiomeBuffer;
 import com.moulberry.axiom.world_modification.HistoryEntry;
+import dev.axiomwegui.compat.McLevels;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -88,8 +89,8 @@ public final class SpreadTracker {
             || !(entry.backwards() instanceof BlockBuffer)) {
             return;
         }
-        int minY = level.getMinY();
-        int maxY = level.getMaxY();
+        int minY = McLevels.minY(level);
+        int maxY = McLevels.maxY(level);
         Session session = new Session(entry, level);
         forwards.forEach((x, y, z, state) -> {
             if (session.zone.size() >= MAX_TRACKED_POSITIONS) {

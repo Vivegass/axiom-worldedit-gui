@@ -74,32 +74,42 @@ in WorldEdit's history; the console marks them, and *WorldEdit undo* undoes them
 
 ## Requirements
 
-| Component     | Version          |
-|---------------|------------------|
-| Minecraft     | 26.3             |
-| Fabric Loader | 0.16 or newer    |
-| Axiom         | 6.1.5 – 6.2.0    |
-| WorldEdit     | 7.4.6 (Fabric)   |
-| Java          | 25               |
+One jar per Minecraft version, built from the same sources with
+[Stonecutter](https://stonecutter.kikugie.dev) — download the one that matches your game:
 
-WorldEditCUI is optional.
+| Minecraft (jar target) | WorldEdit (Fabric) | Java |
+|------------------------|--------------------|------|
+| 1.20.1                 | 7.2.15             | 17   |
+| 1.21.1 (also 1.21)     | 7.3.8              | 21   |
+| 1.21.4                 | 7.3.11             | 21   |
+| 1.21.8 (also 1.21.6–1.21.7) | 7.3.16      | 21   |
+| 1.21.11 (also 1.21.9–1.21.10) | 7.4.2   | 21   |
+| 26.1                   | 7.4.3              | 25   |
+| 26.2                   | 7.4.5              | 25   |
+| 26.3                   | 7.4.6              | 25   |
+
+Fabric Loader 0.16 or newer and Axiom 6.1.5 – 6.2.0 are required on every version. WorldEditCUI is
+optional. On 1.20.1 the placement-target selector is disabled (WorldEdit 7.2.15 has no session
+placement) and blocks placed by tree features outside their edit may stay after undo — everything
+else works the same.
 
 ## Building
 
-Build with Gradle (Loom) or the plain-javac script — both read the version and metadata from
-`mod.properties` (single source of truth) and produce the same
-`build/axiom-worldedit-tools-<version>+mc<minecraft>.jar`:
+Build all eight versions with Gradle (Stonecutter + Loom); the plain-javac script is the fast path
+for 26.3 only. Both read the version and metadata from `mod.properties` /
+`stonecutter.properties.toml`:
 
 ```sh
-./gradlew build              # Gradle 9.9.3 + Fabric Loom 1.19.7 build
-./gradlew installToPrism     # optional: also replaces the addon in the instance's mods folder
-./build.sh                   # plain javac against the jars Prism Launcher already has
-./build.sh --install         # script's own install mode
+./gradlew.bat buildAndCollect   # all 8 jars -> build/release/axiom-worldedit-tools-<ver>+mc<mc>.jar
+./gradlew.bat :26.3:build       # one node only
+./build.sh                      # plain javac, MC 26.3 only, against the jars Prism Launcher has
+./build.sh --install            # script's own install mode
 ```
 
-The Gradle build needs the Axiom/WorldEdit jars in `libs/` (`gradle.properties: axiomJar/worldeditJar`);
-`build.sh` uses the Prism instance's jars directly, with defaults for the `PWGood__26.3` instance
-(overridable via `JDK`, `PRISM`, `MODS`, `AXIOM`, `WORLDEDIT`, `FABRIC_API`).
+The Gradle build needs the Axiom/WorldEdit jars of each node in `libs/<mc>/` (file names in
+`stonecutter.properties.toml`, checksums in `docs/MULTIVERSION_PLAN.md §1.1`); `build.sh` uses the
+Prism instance's jars directly, with defaults for the `PWGood__26.3` instance (overridable via
+`JDK`, `PRISM`, `MODS`, `AXIOM`, `WORLDEDIT`, `FABRIC_API`).
 
 ## How it works
 

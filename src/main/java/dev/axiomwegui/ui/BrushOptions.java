@@ -9,6 +9,7 @@ import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.GuiConfig;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.brush.BrushBackend;
+import dev.axiomwegui.compat.McNbt;
 import dev.axiomwegui.we.DirectBackend;
 import dev.axiomwegui.we.Singleplayer;
 import dev.axiomwegui.we.WeCommand;
@@ -202,7 +203,7 @@ public final class BrushOptions {
      * Safe on the empty tag Axiom loads every tool with; returns false when there is no usable brush in it.
      */
     public static boolean loadState(CompoundTag tag) {
-        String path = tag.getStringOr("brush", "");
+        String path = McNbt.stringOr(tag, "brush", "");
         if (path.isEmpty()) {
             return false;
         }
@@ -211,14 +212,14 @@ public final class BrushOptions {
         if (brush != null) {
             LAST_VARIANT.put(familyOf(brush), selected);
         }
-        String mask = tag.getStringOr("mask", "").trim();
+        String mask = McNbt.stringOr(tag, "mask", "").trim();
         if (!mask.isEmpty()) {
             MASK.set(mask);
         }
-        String line = tag.getStringOr("line", "");
+        String line = McNbt.stringOr(tag, "line", "");
         if (brush != null) {
             CommandForm form = FORMS.get(brush, Presets.forCommand(brush.path()));
-            CompoundTag fields = tag.getCompoundOrEmpty("fields");
+            CompoundTag fields = McNbt.compoundOrEmpty(tag, "fields");
             if (!fields.isEmpty()) {
                 form.readValues(fields);
             }

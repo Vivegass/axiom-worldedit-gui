@@ -12,6 +12,8 @@ import com.moulberry.axiom.tools.Tool;
 import dev.axiomwegui.MixinPlugin;
 import dev.axiomwegui.Tr;
 import dev.axiomwegui.ui.ClickToolsSection;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.EnumSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -32,6 +34,10 @@ public final class WeClickTool implements Tool {
     public static final WeClickTool INSTANCE = new WeClickTool();
     /** Most interpolated dabs put between two hit blocks when the mouse jumps across the drag. */
     private static final int MAX_FILL_DABS = 64;
+    /** Minimum distance between two trees of one held drag (4 blocks). */
+    private static final int TREE_MIN_DIST_SQ = 16;
+    /** The superpickaxe can break thousands of blocks per dab: cap how fast dabs are queued. */
+    private static final long SUPERPICKAXE_DAB_INTERVAL_MS = 50;
 
     /** True while a Right Mouse drag stroke is open. Client thread only. */
     private boolean painting = false;
@@ -39,6 +45,19 @@ public final class WeClickTool implements Tool {
     private boolean strokeSecondary = false;
     /** Last block the stroke applied at; the same block is never dabbed twice in a row. */
     private BlockPos lastDab = null;
+    /** When the last dab was sent, for the superpickaxe throttle. */
+    private long lastDabAt = 0;
+    /**
+     * Directions already dabbed per block position in this stroke (bit mask by direction ordinal):
+     * at 240 render frames per second the same (pos, face) is reported again and again, and the
+     * client must send it once, not every frame.
+     */
+    private Long2ByteOpenHashMap strokeFaces = null;
+    /** Stacker: the face and plane coordinate locked by the stroke's first dab. */
+    private Direction anchorFace = null;
+    private int anchorPlane = 0;
+    /** Tree: ground positions planted in this stroke, for the minimum spacing guard. */
+    private final LongArrayList treeAnchors = new LongArrayList();
     /** Previous frame's Right Mouse state, for the Shift + Right Mouse edge Axiom never reports. */
     private boolean mouseDownPrev = false;
 
@@ -86,6 +105,10 @@ public final class WeClickTool implements Tool {
         painting = true;
         strokeSecondary = secondary;
         lastDab = null;
+        lastDabAt = 0;
+        strokeFaces = new Long2ByteOpenHashMap();
+        anchorFace = null;
+        treeAnchors.clear();
         dabAtCursor(strokeSecondary);
         return UserAction.ActionResult.USED_STOP;
     }
@@ -115,14 +138,99 @@ public final class WeClickTool implements Tool {
             return;
         }
         BlockPos pos = hit.blockPos();
+        Direction face = hit.direction();
         if (pos.equals(lastDab)) {
             return;
         }
-        if (lastDab != null) {
-            fillGap(lastDab, pos, hit.direction(), secondary);
+        if (lastDab != null && isSuperpickaxe()
+            && System.currentTimeMillis() - lastDabAt < SUPERPICKAXE_DAB_INTERVAL_MS) {
+            // Each superpickaxe dab can break thousands of blocks; hold the queue at a sane rate.
+            return;
+        }
+        if (strokeFaces != null) {
+            int bit = 1 << face.ordinal();
+            byte mask = strokeFaces.getOrDefault(pos.asLong(), (byte) 0);
+            if ((mask & bit) != 0) {
+                return;
+            }
+            strokeFaces.put(pos.asLong(), (byte) (mask | bit));
+        }
+        if (isStacker()) {
+            int coord = pos.get(face.getAxis());
+            if (anchorFace == null) {
+                anchorFace = face;
+                anchorPlane = coord;
+            } else if (face != anchorFace || (coord - anchorPlane) * stepAlong(face) > 0) {
+                // Another face or ahead of the locked plane: the stroke's own extruded column.
+                return;
+            }
+        }
+        if (isTree()) {
+            // The FIRST dab of every stroke always fires (no ground or spacing gate): the guards
+            // below only keep the held drag from chaining onto the trees it just planted.
+            if (lastDab != null) {
+                if (isCanopy(pos)) {
+                    // Aiming at leaves or a trunk (the stroke's own new tree or an old one).
+                    return;
+                }
+                for (int i = 0; i < treeAnchors.size(); i++) {
+                    if (blockDistanceSq(treeAnchors.getLong(i), pos.asLong()) < TREE_MIN_DIST_SQ) {
+                        // Canopy of a tree this stroke just planted (or a too-close spot).
+                        return;
+                    }
+                }
+            }
+            treeAnchors.add(pos.asLong());
+        }
+        if (lastDab != null && fillsGaps()) {
+            fillGap(lastDab, pos, face, secondary);
         }
         lastDab = pos;
-        ClickToolBackend.dab(pos, hit.direction(), secondary, cyclerRadius());
+        lastDabAt = System.currentTimeMillis();
+        ClickToolBackend.dab(pos, face, secondary, cyclerRadius());
+    }
+
+    private static boolean isStacker() {
+        return "stacker".equals(ClickToolsSection.selectedId());
+    }
+
+    private static boolean isTree() {
+        return "tree".equals(ClickToolsSection.selectedId());
+    }
+
+    private static boolean isSuperpickaxe() {
+        return "superpickaxe".equals(ClickToolsSection.selectedId());
+    }
+
+    /** True when the block under the cursor is part of a tree (leaves or a log). */
+    private static boolean isCanopy(BlockPos pos) {
+        var level = net.minecraft.client.Minecraft.getInstance().level;
+        if (level == null) {
+            return false;
+        }
+        var state = level.getBlockState(pos);
+        return state.is(net.minecraft.tags.BlockTags.LEAVES) || state.is(net.minecraft.tags.BlockTags.LOGS);
+    }
+
+    /** Interpolated dabs only make sense for cheap per-block tools; heavy ones act per real hit. */
+    private boolean fillsGaps() {
+        return !isStacker() && !isTree() && !isSuperpickaxe();
+    }
+
+    /** +1 when the face points towards increasing coordinates of its axis, -1 otherwise. */
+    private static int stepAlong(Direction face) {
+        return switch (face) {
+            case EAST, SOUTH, UP -> 1;
+            default -> -1;
+        };
+    }
+
+    /** Squared distance between two BlockPos packed as longs. */
+    private static int blockDistanceSq(long a, long b) {
+        int dx = BlockPos.getX(a) - BlockPos.getX(b);
+        int dy = BlockPos.getY(a) - BlockPos.getY(b);
+        int dz = BlockPos.getZ(a) - BlockPos.getZ(b);
+        return dx * dx + dy * dy + dz * dz;
     }
 
     /** Interpolated dabs along the line between two hit blocks (same face as the current hit). */
@@ -151,6 +259,12 @@ public final class WeClickTool implements Tool {
     private void stopPainting() {
         painting = false;
         lastDab = null;
+        if (strokeFaces != null) {
+            strokeFaces.clear();
+            strokeFaces = null;
+        }
+        anchorFace = null;
+        treeAnchors.clear();
         ClickToolBackend.finishStroke();
     }
 

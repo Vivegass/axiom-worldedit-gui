@@ -19,9 +19,10 @@
   "mixins": ["axiom_worldedit_gui.mixins.json", "axiom_worldedit_gui.compat.mixins.json"],
   "depends": {
     "fabricloader": ">=0.16",
-    "minecraft": ">26.2 <26.4",
-    "axiom": ">=6.1.5 <6.3",
-    "worldedit": ">=7.4.6 <7.5"
+    "minecraft": "${minecraft_dependency}",
+    "java": ">=${java_version}",
+    "axiom": "${axiom_dependency}",
+    "worldedit": "${worldedit_dependency}"
   },
   "suggests": {
     "worldeditcui": "*"

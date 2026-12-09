@@ -127,7 +127,13 @@ final class MaskImport {
             throw new Unsupported(condition.cmdStringName());
         }
         if (element instanceof BiomeConditionMaskElement biome) {
+            // The matched biome is a Minecraft ResourceKey<Biome>; MC 1.21.11 renamed
+            // ResourceKey.location to identifier.
+            //? if >=1.21.11 {
             var id = biome.getMatchBiome().identifier();
+            //?} else {
+            //var id = biome.getMatchBiome().location();
+            //?}
             return "$" + (id.getNamespace().equals("minecraft") ? id.getPath() : id.toString());
         }
         if (element instanceof CoordMaskElement coord) {

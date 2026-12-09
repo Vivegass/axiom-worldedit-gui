@@ -16,10 +16,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * {@code BulkSectionAccessMixin} recorded when the access handed the section out. Idle calls pay one
  * volatile read.
  */
+// The vanilla class is obfuscated on 1.20.1-1.21.11: there the mixin must be remapped by Loom
+// (default `remap = true`, the names are baked into the built class), while the unobfuscated
+// 26.x builds must not remap anything.
+//? if >=26.1
 @Mixin(value = LevelChunkSection.class, remap = false)
+//? else
+//@Mixin(LevelChunkSection.class)
 public abstract class LevelChunkSectionMixin {
+    //? if >=26.1 {
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
         at = @At("TAIL"), require = 0, remap = false)
+    //?} else {
+    //@Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;",
+    //    at = @At("TAIL"), require = 0)
+    //?}
     private void axiomwegui$capture(int x, int y, int z, BlockState state, boolean locked,
                                     CallbackInfoReturnable<BlockState> cir) {
         if (!WorldCapture.isActive()) {

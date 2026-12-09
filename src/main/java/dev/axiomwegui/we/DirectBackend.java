@@ -8,11 +8,7 @@ import com.sk89q.worldedit.event.platform.CommandSuggestionEvent;
 import com.sk89q.worldedit.extension.input.InputParseException;
 import com.sk89q.worldedit.extension.input.ParserContext;
 import com.sk89q.worldedit.extension.platform.PlatformCommandManager;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.internal.util.Substring;
-import com.sk89q.worldedit.math.BlockVector3;
-import com.sk89q.worldedit.session.Placement;
-import com.sk89q.worldedit.session.PlacementType;
 import com.sk89q.worldedit.util.formatting.WorldEditText;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
@@ -101,24 +97,19 @@ public final class DirectBackend {
         if (serverPlayer == null) {
             return error(line, Tr.t("status.no_player"));
         }
-        Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+        Player actor = WePlatform.player(serverPlayer);
         PlatformCommandManager commands = WorldEdit.getInstance().getPlatformManager().getPlatformCommandManager();
         String name = line.substring(1).split(" ", 2)[0];
         if (!commands.getCommandManager().containsCommand(name)) {
             return error(line, Tr.t("console.unknown_command", line.split(" ", 2)[0]));
         }
         LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
-        // Temporary placement override, never moved across commands: the session's own Placement record
-        // (WorldEdit 7.4.6, see GeneralCommands#placement) is saved and put back in finally. The stored
-        // value can never be PlacementType.HERE (setPlacement rejects it and a fresh session starts with
-        // PLAYER), but the check keeps a restore from ever throwing out of the finally block.
-        Placement previousPlacement = placementTarget == null ? null : session.getPlacement();
+        // Temporary placement override, never moved across commands: the session's own placement is
+        // saved and put back in finally (WorldEdit 7.3+ session Placement; unavailable on 7.2.15,
+        // see WePlacement and WePlatform.placementTargetSupported).
+        var override = WePlacement.apply(placementTarget, session);
         WeResult result = null;
         try {
-            if (previousPlacement != null) {
-                session.setPlacement(new Placement(PlacementType.WORLD, BlockVector3.at(
-                    placementTarget.getX(), placementTarget.getY(), placementTarget.getZ())));
-            }
             try {
                 if (hook != null) {
                     hook.before(actor, session);
@@ -130,9 +121,7 @@ public final class DirectBackend {
                     CommandContext.markNextFromAddon(false);
                 }
             } finally {
-                if (previousPlacement != null && previousPlacement.placementType() != PlacementType.HERE) {
-                    session.setPlacement(previousPlacement);
-                }
+                WePlacement.restore(override, session);
             }
             CommandContext ctx = CommandContext.takeLast();
             result = ctx == null
@@ -244,7 +233,7 @@ public final class DirectBackend {
             try {
                 ServerPlayer serverPlayer = server.getPlayerList().getPlayer(uuid);
                 if (serverPlayer != null) {
-                    value = body.apply(FabricAdapter.get().fromNativePlayer(serverPlayer));
+                    value = body.apply(WePlatform.player(serverPlayer));
                 }
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.warn("WorldEdit query failed", t);

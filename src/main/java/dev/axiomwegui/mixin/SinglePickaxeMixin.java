@@ -20,7 +20,6 @@ import dev.axiomwegui.journal.Journal;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
@@ -42,32 +41,41 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = SinglePickaxe.class, remap = false)
 public abstract class SinglePickaxeMixin {
     @Inject(method = "actPrimary", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
-    private void axiomwegui$forgetStaleCreated(Platform platform, LocalConfiguration config, Player player,
-                                               LocalSession session, com.sk89q.worldedit.util.Location location,
-                                               com.sk89q.worldedit.util.Direction direction, CallbackInfo ci) {
-        // Forget sessions created before this call: when the replacement below degrades, the TAIL
-        // fallback must not pick up an unrelated session created earlier on this thread.
-        Journal.takeLastCreated();
-    }
-
-    @Inject(method = "actPrimary", at = @At("HEAD"), require = 0, cancellable = true, remap = false)
     private void axiomwegui$breakWithRemember(Platform platform, LocalConfiguration config, Player player,
                                               LocalSession session, com.sk89q.worldedit.util.Location location,
                                               com.sk89q.worldedit.util.Direction direction,
                                               CallbackInfoReturnable<Boolean> cir) {
+        // Forget sessions created before this call: when the replacement below degrades, the TAIL
+        // fallback must not pick up an unrelated session created earlier on this thread.
+        Journal.takeLastCreated();
         try {
             MixinPlugin.mark("journal");
+            // WorldEdit 7.3.11+ (MC 1.21.4) has BlockTool.requireWorld/createEditSession helpers;
+            // older versions mirror WE's own SinglePickaxe bytecode: cast the location's extent to
+            // the world and build the session through LocalSession.createEditSession(Actor).
+            //? if >=1.21.4 {
             World world = BlockTool.requireWorld(location);
+            //?} else {
+            //World world = (World) location.getExtent();
+            //?}
             BlockVector3 pos = location.toVector().toBlockPoint();
             BlockType type = world.getBlock(pos).getBlockType();
             if (type == BlockTypes.BEDROCK && !player.canDestroyBedrock()) {
                 cir.setReturnValue(false);
                 return;
             }
+            //? if >=1.21.4 {
             EditSession edit = BlockTool.createEditSession(player, session, location);
+            //?} else {
+            //EditSession edit = session.createEditSession(player);
+            //?}
             try {
                 edit.getSurvivalExtent().setToolUse(config.superPickaxeDrop);
                 edit.setBlock(pos, BlockTypes.AIR.getDefaultState());
+                // Flush first: the change set is filled by the flush (reorder/batching extents sit
+                // below it), and the journal reads the session when remember runs. Without this the
+                // session can still look empty here and the break would be missing from Ctrl+Z.
+                edit.flushSession();
                 // WorldEdit forgets the single pickaxe's session (bytecode: no remember call); the
                 // journal records it — into the merged stroke entry for the editor tool, into its
                 // own entry for the vanilla held pickaxe.
@@ -87,7 +95,8 @@ public abstract class SinglePickaxeMixin {
     @Inject(method = "actPrimary", at = @At("TAIL"), require = 0, remap = false)
     private void axiomwegui$rememberSingle(Platform platform, LocalConfiguration config, Player player,
                                            LocalSession session, com.sk89q.worldedit.util.Location location,
-                                           com.sk89q.worldedit.util.Direction direction, CallbackInfo ci) {
+                                           com.sk89q.worldedit.util.Direction direction,
+                                           CallbackInfoReturnable<Boolean> cir) {
         try {
             MixinPlugin.mark("journal");
             EditSession created = Journal.takeLastCreated();

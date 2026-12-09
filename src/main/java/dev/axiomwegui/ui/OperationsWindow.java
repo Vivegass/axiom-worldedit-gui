@@ -7,6 +7,7 @@ import dev.axiomwegui.we.ClipboardBridge;
 import dev.axiomwegui.we.DirectBackend;
 import dev.axiomwegui.we.PlacementTarget;
 import dev.axiomwegui.we.WeCommand;
+import dev.axiomwegui.we.WePlatform;
 import dev.axiomwegui.we.WeResult;
 import dev.axiomwegui.we.WeSchema;
 import imgui.moulberry92.ImGui;
@@ -151,7 +152,8 @@ public final class OperationsWindow {
 
     /** Runs a form command with the placement target chosen in the selector. Null target = WorldEdit's own behaviour. */
     private static CompletableFuture<WeResult> runTargeted(String line) {
-        return DirectBackend.run(line, null, PlacementTarget.get());
+        return DirectBackend.run(line, null,
+            WePlatform.placementTargetSupported() ? PlacementTarget.get() : null);
     }
 
     /**
@@ -161,6 +163,21 @@ public final class OperationsWindow {
      */
     private static void renderPlacementTarget() {
         ImGui.textDisabled(Ui.e(Tr.t("placement.title")));
+        if (!WePlatform.placementTargetSupported()) {
+            // WorldEdit 7.2.15 (Minecraft 1.20.1) has no session placement to move: the selector is
+            // disabled instead of silently acting at the player.
+            for (TargetMode targetMode : TARGET_MODES) {
+                ImGui.sameLine();
+                ImGui.pushID("we_target_disabled_" + targetMode.mode());
+                ImGui.textDisabled(Ui.e(iconGlyphOrLabel(targetMode)));
+                ImGui.popID();
+                if (ImGui.isItemHovered()) {
+                    ImGui.setTooltip(Ui.e(Tr.t("placement.unavailable")));
+                }
+            }
+            ImGui.textDisabled(Ui.e(Tr.t("placement.unavailable_body")));
+            return;
+        }
         float scale = EditorUI.getUiScale();
         float sizeX = (16 + ImGui.getStyle().getFramePaddingX() * 2) * scale;
         float sizeY = (16 + ImGui.getStyle().getFramePaddingY() * 2) * scale;
@@ -208,6 +225,15 @@ public final class OperationsWindow {
         vector.draw(ImGui.getWindowDrawList(), min.x + (sizeX - side) / 2, min.y + (sizeY - side) / 2, side,
             ImGui.getColorU32(0));
         return clicked;
+    }
+
+    /** A one-character stand-in for the disabled target icons (the SVG cannot draw without the mode). */
+    private static String iconGlyphOrLabel(TargetMode targetMode) {
+        return switch (targetMode.mode()) {
+            case CAMERA -> "[Cam]";
+            case SELECTION -> "[Sel]";
+            case PLAYER -> "[Player]";
+        };
     }
 
     /** Moving the clipboard between Axiom and WorldEdit. */

@@ -9,7 +9,6 @@ import com.moulberry.axiom.collections.PositionSet;
 import com.moulberry.axiom.render.regions.ChunkedBooleanRegion;
 import com.sk89q.worldedit.LocalSession;
 import com.sk89q.worldedit.WorldEdit;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.regions.Region;
@@ -20,6 +19,7 @@ import dev.axiomwegui.Tr;
 import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.SelectionState;
 import dev.axiomwegui.we.Singleplayer;
+import dev.axiomwegui.we.WePlatform;
 import dev.axiomwegui.we.WeResult;
 import java.lang.reflect.Method;
 import java.util.UUID;
@@ -260,7 +260,7 @@ public final class SelectionSync {
                     if (serverPlayer == null || !Singleplayer.active()) {
                         return;
                     }
-                    var actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+                    var actor = WePlatform.player(serverPlayer);
                     applyPending(WorldEdit.getInstance().getSessionManager().get(actor), actor.getWorld());
                 } catch (Throwable t) {
                     AxiomWorldEditGui.LOGGER.warn("Could not push the hotbar selection to WorldEdit", t);
@@ -285,8 +285,8 @@ public final class SelectionSync {
             BlockPos min = new BlockPos(bounds[0], bounds[1], bounds[2]);
             BlockPos max = new BlockPos(bounds[3], bounds[4], bounds[5]);
             if (hasBox) {
-                BlockPos boxMin = BlockPos.min(restore.pos1(), restore.pos2());
-                BlockPos boxMax = BlockPos.max(restore.pos1(), restore.pos2());
+                BlockPos boxMin = minOf(restore.pos1(), restore.pos2());
+                BlockPos boxMax = maxOf(restore.pos1(), restore.pos2());
                 long volume = volumeOf(boxMin, boxMax);
                 if (volume > MAX_RASTERIZE) {
                     // Union would rasterize an enormous box on the server; keep the exact set only
@@ -294,16 +294,27 @@ public final class SelectionSync {
                     return new Snapshot(boxMin, boxMax, null);
                 }
                 addBox(positions, boxMin, boxMax);
-                min = BlockPos.min(min, boxMin);
-                max = BlockPos.max(max, boxMax);
+                min = minOf(min, boxMin);
+                max = maxOf(max, boxMax);
             }
             return new Snapshot(min, max, positions);
         }
         if (hasBox) {
-            return new Snapshot(BlockPos.min(restore.pos1(), restore.pos2()),
-                BlockPos.max(restore.pos1(), restore.pos2()), null);
+            return new Snapshot(minOf(restore.pos1(), restore.pos2()), maxOf(restore.pos1(), restore.pos2()), null);
         }
         return null;
+    }
+
+    /** Component-wise minimum of two positions (older BlockPos builds have no min/max helpers). */
+    private static BlockPos minOf(BlockPos a, BlockPos b) {
+        return new BlockPos(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()),
+            Math.min(a.getZ(), b.getZ()));
+    }
+
+    /** Component-wise maximum of two positions. */
+    private static BlockPos maxOf(BlockPos a, BlockPos b) {
+        return new BlockPos(Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()),
+            Math.max(a.getZ(), b.getZ()));
     }
 
     /** {minX,minY,minZ,maxX,maxY,maxZ} of a non-empty set, by one iteration. */
@@ -426,8 +437,8 @@ public final class SelectionSync {
     private static Snapshot toAxiom(Region region, CommandContext ctx) {
         BlockVector3 min = region.getMinimumPoint();
         BlockVector3 max = region.getMaximumPoint();
-        BlockPos minPos = new BlockPos(min.x(), min.y(), min.z());
-        BlockPos maxPos = new BlockPos(max.x(), max.y(), max.z());
+        BlockPos minPos = new BlockPos(min.getX(), min.getY(), min.getZ());
+        BlockPos maxPos = new BlockPos(max.getX(), max.getY(), max.getZ());
         if (region instanceof CuboidRegion) {
             return new Snapshot(minPos, maxPos, null);
         }
@@ -440,7 +451,7 @@ public final class SelectionSync {
             shape.forEachPosition(positions::add);
         } else {
             for (BlockVector3 v : region) {
-                positions.add(v.x(), v.y(), v.z());
+                positions.add(v.getX(), v.getY(), v.getZ());
             }
         }
         if (positions.isEmpty()) {

@@ -2,6 +2,7 @@ package dev.axiomwegui.ui;
 
 import com.moulberry.axiom.editor.widgets.SearchableCombo;
 import dev.axiomwegui.Tr;
+import dev.axiomwegui.compat.McNbt;
 import dev.axiomwegui.we.DirectBackend;
 import dev.axiomwegui.we.WeCommand;
 import dev.axiomwegui.we.WeParam;
@@ -252,9 +253,9 @@ public final class CommandForm {
                 return;
             }
             if (checked != null) {
-                checked.set(tag.getBooleanOr(param.name(), false));
+                checked.set(McNbt.booleanOr(tag, param.name(), false));
             } else {
-                set(tag.getStringOr(param.name(), ""));
+                set(McNbt.stringOr(tag, param.name(), ""));
             }
         }
     }

@@ -1,13 +1,15 @@
-# ARCHITECTURE.md — Axiom: WorldEdit Tools (мод Fabric для Minecraft 26.3)
+# ARCHITECTURE.md — Axiom: WorldEdit Tools (мод Fabric для Minecraft 1.20.1–26.3)
 
-> Документ фиксирует фактическое устройство проекта по состоянию на версию **0.3.0**
-> (сборка Gradle/Loom + build.sh, безопасные миксины, асинхронный disk I/O UI,
-> окно Brushes, undo биомов и соседних правок, click-инструменты WorldEdit с
-> непрерывными RMB-штрихами, `SpreadTracker`, прямая chunk-section генерация
-> `//feature`/`//structure` в журнале, Global Presets/PresetWidget с 3D-иконками
-> блоков, Axiom 6.1.5–6.2.0). Внутренний id мода по-прежнему
-> `axiom_worldedit_gui`.
+> Документ фиксирует фактическое устройство проекта по состоянию на версию **0.4.0**
+> (мультиверсионная сборка Stonecutter на 8 целей 1.20.1/1.21.1/1.21.4/1.21.8/1.21.11/26.1/26.2/
+> 26.3 + build.sh как быстрый 26.3-путь, слой совместимости `dev.axiomwegui.compat`/`we.We*`,
+> remap-миксины на обфусцированных узлах, безопасные миксины, асинхронный disk I/O UI,
+> окно Brushes, undo биомов и соседних правок, click-инструменты WorldEdit с непрерывными
+> RMB-штрихами, `SpreadTracker`, прямая chunk-section генерация `//feature`/`//structure` в
+> журнале, Global Presets/PresetWidget с 3D-иконками блоков, Axiom 6.1.5–6.2.0).
+> Внутренний id мода по-прежнему `axiom_worldedit_gui`.
 > Все пути и номера строк взяты из реальных исходников; домыслы помечены `[неочевидно]`.
+> Точная матрица версий и границ — **docs/MULTIVERSION_PLAN.md** (javap-проверка по реальным jar).
 
 ---
 
@@ -28,58 +30,109 @@
 
 ### 1. Стек, сборка и конфигурация
 
-#### 1.1. Сборка: Gradle 9.9.3 + Fabric Loom 1.19.7, дубль на build.sh
+#### 1.1. Сборка: Stonecutter 0.10.1, 8 узлов, Loom 1.19.7 (remap-вариант на 1.20.1–1.21.11), build.sh — быстрый 26.3-путь
 
-Основная сборка — стандартный Gradle-проект с обёрткой (`gradlew.bat` / `gradlew`, дистрибутив Gradle **9.9.3** — `gradle/wrapper/gradle-wrapper.properties:3`) и плагином **`net.fabricmc.fabric-loom` 1.19.7** в не-ремап-режиме (Minecraft 26.1+ деобфусцирован из коробки, блок mappings не нужен — комментарий `gradle.properties:6-8`). Второй путь сборки — прежний bash-скрипт **`build.sh`** (plain javac по классам Prism Launcher); оба дают jar одного имени и версии, чтобы `publish/` мог публиковать любой из них. **Единый источник истины версий и метаданных — `mod.properties`** (см. ниже); дублировать их в `gradle.properties` нельзя.
+Основная сборка — **Stonecutter** (`settings.gradle.kts`: 8 версий 1.20.1–26.3; `stonecutter.gradle.kts`:
+активная версия `26.3` + порядок задач; `build.gradle.kts`: общий скрипт узла, вычисляется для каждого
+узла). `.\gradlew.bat buildAndCollect` собирает все 8 jar-ов в `build/release/`, один узел —
+`.\gradlew.bat :<mc>:build` (jar узла — `versions/<mc>/build/libs/`). Плагин
+**`dev.kikugie.loom-back-compat` 0.4.3** применяет `net.fabricmc.fabric-loom` (без ремапа) на 26.x и
+`net.fabricmc.fabric-loom-remap` (intermediary → Mojang mappings) на 1.20.1–1.21.11; `foojay`-резолвер
+поставляет toolchain JDK 17/21/25 по узлу. Второй путь — прежний bash-скрипт **`build.sh`** (plain
+javac только для MC 26.3 по классам Prism Launcher). Метаданные:
 
 | Компонент | Версия / источник | Где объявлено |
 |---|---|---|
 | Gradle | 9.9.3 (wrapper) | `gradle/wrapper/gradle-wrapper.properties:3` |
-| Loom | `net.fabricmc.fabric-loom` 1.19.7 (не-ремап) | `gradle.properties:12`, `build.gradle:2` |
-| Java | `options.release = 25`, source/targetCompatibility 25 | `build.gradle:96-99`, `build.gradle:101-104` |
-| Minecraft | 26.3, из `mod.properties:minecraft_version` | `mod.properties:2`, `build.gradle:12`, `build.gradle:35` |
-| Fabric Loader | 0.20.1 (`fabric.mod.json depends: >=0.16`) | `gradle.properties:11`, `build.gradle:36` |
-| Fabric API | 0.166.2+26.3, с официального Maven (compile-classpath) | `gradle.properties:15`, `build.gradle:37` |
-| Axiom | `libs/Axiom-6.2.0-for-MC26.3.jar` (локальный jar, на Maven его нет) | `gradle.properties:32`, `build.gradle:41-43` |
-| WorldEdit | `libs/worldedit-mod-7.4.6.jar` (Fabric, локальный jar) | `gradle.properties:33`, `build.gradle:41-43` |
-| Вложенный API Axiom | `axiomclientapi-unobf.jar` извлекается из jar Axioma задачей `extractAxiomNestedJars` | `build.gradle:47-49`, `build.gradle:52-57` |
-| Версия/метаданные мода | `mod.properties` (`mod_version=0.3.0`, `minecraft_version=26.3`, автор, homepage/sources/issues, id платформ) | `mod.properties:1-10`, `build.gradle:5-18` |
-
-**`mod.properties`** (`mod.properties:1-10`) — единственное место, где живут `mod_version`, `minecraft_version`, `author`, ссылки (`homepage`/`sources`/`issues`) и `curseforge_project_id`/`modrinth_project_id`. Его читают все три потребителя: `build.gradle` (`:8-12` — Properties при конфигурации), `build.sh` (`prop()`-функция) и `publish/build.gradle.kts` (`:11-17`).
+| Stonecutter / loom-back-compat | 0.10.1 / 0.4.3 | `settings.gradle.kts:14-18` |
+| Loom | 1.19.7 на каждом узле (remap-вариант на 1.20.1–1.21.11) | `stonecutter.properties.toml:loomx.loom_version` |
+| Java | 17 (1.20.1), 21 (1.21.x), 25 (26.x) — toolchain + bytecode | `build.gradle.kts:requiredJava` |
+| Minecraft | по узлу (`com.mojang:minecraft:<mc>`) | `build.gradle.kts:dependencies` |
+| Fabric Loader / API | 0.20.1 / по узлу | `stonecutter.properties.toml:deps.*` |
+| Axiom 6.2.0 | `libs/<mc>/Axiom-6.2.0-for-MC<mc>.jar` (16 закрытых jar-ов) | `build.gradle.kts:axiomJar` |
+| WorldEdit | `libs/<mc>/worldedit-mod-<we>.jar` — новейшая официальная Fabric-сборка своей линии (7.2.15/7.3.8/7.3.11/7.3.16/7.4.2/7.4.3/7.4.5/7.4.6) | `build.gradle.kts:worldeditJar`, диапазоны в `fabric.mod.json` |
+| Вложенный API Axiom | `META-INF/jars/axiomclientapi(.unobf)?.jar` извлекается задачей `extractAxiomNestedJars` каждого узла в `versions/<mc>/build/axiomDeps` и подаётся на compile-classpath (26.x — `compileOnly`, старые узлы — `modCompileOnly`, Loom ремапит) | `build.gradle.kts` |
+| Версия/метаданные мода | `mod.properties` (`mod_version=0.4.0`, автор, ссылки, id платформ) + `stonecutter.properties.toml` (`mod.version` зеркалит, per-node `mod.mc_compat`/`deps.worldedit`/`deps.fabric_api`/имена jar-ов) | `mod.properties`, `stonecutter.properties.toml` |
 
 Ключевые механики сборки:
 
-- **Полная версия** `0.3.0+mc26.3` и имя jar `axiom-worldedit-tools-<полная версия>.jar` считаются одинаково во всех путях: `fullVersion`/`jarBaseName` в `build.gradle:15-16` повторяют формулу `build.sh:9` и `publish/build.gradle.kts:15-18`. Gradle кладёт jar в `build/libs/…`, а задача `jar` своим `doLast` (`build.gradle:113-116`) дополнительно копирует его в корень `build/` — ровно туда, откуда его берёт `publish/build.gradle.kts:19`.
-- **Закрытые jar-ы не бандлятся** (GPL-3.0): Axiom и WorldEdit подключаются как `implementation files(...)` — компилируются, но не попадают в выходной jar (`build.gradle:39-43`). По умолчанию jar-ы лежат в `libs/` (каталог в `.gitignore`); путь можно переопределить на папку mods лаунчера через `axiomJar`/`worldeditJar` в `gradle.properties:30-33`.
-- **`checkLocalDeps`** (`build.gradle:59-73`): перед `compileJava` (`build.gradle:75-77`) проверяет существование локальных jar-ов и падает с понятным сообщением.
-- **`extractAxiomNestedJars`** (`build.gradle:52-57`): распаковывает вложенный `META-INF/jars/axiomclientapi-unobf.jar` (публичный клиентский API Axiom) в `build/axiomDeps` и добавляет в classpath (`build.gradle:47-49`).
-- **`processResources`** (`build.gradle:79-94`): подставляет **все** плейсхолдеры `fabric.mod.json` — `${version}`, `${author}`, `${homepage}`, `${sources}`, `${issues}` — из `mod.properties` (`:82-88`); тот же набор раскрывает `sed` в `build.sh:34-36`.
-- **`installToPrism`** (`build.gradle:124-135`): опциональная задача копирования готового jar в папку mods инстанса Prism (по свойству `prismModsDir`, `gradle.properties:20-23`); удаляет старые копии `axiom-worldedit-(gui|tools)-*.jar` перед копированием (`build.gradle:131-134`). В `build` не входит никогда.
-- **`publish/`** — отдельный Gradle-проект (`publish/build.gradle.kts`, плагин `me.modmuss50.mod-publish-plugin` 2.2.1): публикует уже собранный jar из `../build` на CurseForge/Modrinth (`./gradlew publishMods` из `publish/`, dry-run без `-Prelease`; токены только из окружения). Changelog берёт из `CHANGELOG.md` (секция `## <версия>`, `publish/build.gradle.kts:24-31`).
-- **`build.sh`** (`build.sh:1-46`): альтернативная сборка plain javac по jar-ам Prism (`--install` копирует jar в mods). Кладёт jar в `build/` с тем же именем, что и Gradle.
-- Репозитории: `settings.gradle:1-10` (Fabric Maven, Maven Central, Gradle Plugin Portal для плагина Loom), `build.gradle:30-32` (Maven Central); Fabric/Mojang-репозитории Loom добавляет сам (комментарий `build.gradle:27-29`). jar-ы Axiom/WorldEdit ни на одном Maven недоступны — только локально.
-- Лицензия `LICENSE` кладётся в jar под именем `LICENSE_axiom_worldedit_gui` (`build.gradle:107-108`).
+- **Полная версия** `0.4.0+mc<mc>` и имя jar `axiom-worldedit-tools-<полная версия>.jar`
+  собираются из `sc.properties["mod.version"]` + `sc.current.version` в `build.gradle.kts`;
+  jar узла кладётся в `versions/<mc>/build/libs/`, задача `buildAndCollect` каждого узла копирует
+  его в общий `build/release/` (порядок узлов — последовательный, см. `stonecutter tasks { order }`).
+- **Закрытые jar-ы не бандлятся** (GPL-3.0): на 26.x — `compileOnly(files(...))`, на
+  1.20.1–1.21.11 — `modCompileOnly(files(...))` (Loom ремапит intermediary-имена в сигнатурах
+  Axiom/WorldEdit в Mojang mappings для компиляции). В выходной jar они не попадают ни в каком виде.
+- **`checkLocalDeps`** перед `compileJava` проверяет существование обоих jar узла.
+- **`processResources`** подставляет плейсхолдеры `fabric.mod.json` (`${version}`, `${author}`,
+  `${homepage}`, `${sources}`, `${issues}`, `${minecraft_dependency}`, `${axiom_dependency}`,
+  `${worldedit_dependency}`, `${java_version}`) и `JAVA_${java_version}` в обоих конфигах миксинов
+  (`JAVA_17`/`JAVA_21`/`JAVA_25`).
+- **Ремап-узлы и миксины**: vanilla-цели на 1.20.1–1.21.11 собираются с дефолтным `remap = true`,
+  и Loom **запекает intermediary-имена прямо в байткод миксина** (проверено javap-ом собранного
+  `ClientLevelMixin` 1.20.1: `@Mixin` = `class_638`, `@Inject method` = `method_41928`) — **refmap-файл
+  не создаётся и не нужен**; мод-цели (Axiom/WorldEdit) остаются `remap = false`, но их
+  дескрипторы с Minecraft-типами (например, `@Shadow setBlock` в `LevelDelegateProxyMixin`)
+  ремапятся тем же пайплайном.
+- **`publish/`** — отдельный Gradle-проект (`publish/build.gradle.kts`): матрица 8 целей
+  (mcVersions/javaVersions), jar из `versions/<mc>/build/libs` с fallback на `build/release`,
+  `-PmcVersion=<mc>` — один узел, dry-run по умолчанию, `-Prelease` — реальная загрузка;
+  changelog из секции `## 0.4.0` (fallback `## 0.4.0+mc<mc>`) `CHANGELOG.md`.
+- **`build.sh`** (`build.sh:1-50`): 26.3-only plain javac; sed подставляет тот же набор
+  плейсхолдеров (26.3-значения) в `fabric.mod.json` и оба mixin-конфига.
+- Репозитории: `settings.gradle.kts:2-8` (Maven Central, Gradle Plugin Portal, Fabric, KikuGie);
+  Loom добавляет Fabric/Mojang/Maven Central сам.
+- Лицензия `LICENSE` кладётся в каждый jar под именем `LICENSE_axiom_worldedit_gui`.
 
 #### 1.2. Разбор `fabric.mod.json` (`src/main/resources/fabric.mod.json`)
 
 | Поле | Значение | Комментарий |
 |---|---|---|
-| `id` / `version` | `axiom_worldedit_gui` / `${version}` | версия — шаблон, заполняется из `mod.properties:mod_version` задачей `processResources` (`build.gradle:79-94`) как `0.3.0+mc26.3` |
-| `name` | «Axiom: WorldEdit Tools» | витринное имя 0.3.0; внутренний id не менялся |
-| `authors` / `contact` | `["${author}"]` / homepage, sources, issues | шаблоны из `mod.properties` (`fabric.mod.json:7-12`) |
-| `icon` | `assets/axiom_worldedit_gui/icon.png` | иконка стора (`fabric.mod.json:14`) |
-| `environment` | `"client"` | мод не загружается на Dedicated Server вообще — главная изоляция от сервера (`fabric.mod.json:15`) |
-| `entrypoints.client` | `["dev.axiomwegui.AxiomWorldEditGui"]` | единственный entrypoint; `main`/`preLaunch`/`fabric-datagen` отсутствуют (`fabric.mod.json:16-18`) |
-| `mixins` | `axiom_worldedit_gui.mixins.json`, `axiom_worldedit_gui.compat.mixins.json` | оба конфига необязательные (`required: false`), плагин `MixinPlugin` (см. 1.3) |
-| `depends` | `fabricloader >=0.16`, `minecraft >26.2 <26.4`, `axiom >=6.1.5 <6.3`, `worldedit >=7.4.6 <7.5` (`fabric.mod.json:20-25`) | Fabric API в depends **не указан** — код аддона его API не использует; на compile-classpath он приходит из Maven для сборки (`build.gradle:37`) |
-| `suggests` | `worldeditcui: "*"` | WorldEditCUI опционален (`fabric.mod.json:26-28`) |
+| `id` / `version` | `axiom_worldedit_gui` / `${version}` | версия — шаблон, заполняется `processResources` как `0.4.0+mc<mc>` |
+| `name` | «Axiom: WorldEdit Tools» | витринное имя; внутренний id не менялся |
+| `authors` / `contact` | `["${author}"]` / homepage, sources, issues | шаблоны из `stonecutter.properties.toml`/`mod.properties` |
+| `icon` | `assets/axiom_worldedit_gui/icon.png` | иконка стора |
+| `environment` | `"client"` | мод не загружается на Dedicated Server вообще — главная изоляция от сервера |
+| `entrypoints.client` | `["dev.axiomwegui.AxiomWorldEditGui"]` | единственный entrypoint |
+| `mixins` | `axiom_worldedit_gui.mixins.json`, `axiom_worldedit_gui.compat.mixins.json` | оба конфига необязательные (`required: false`), плагин `MixinPlugin` |
+| `depends` | `fabricloader >=0.16`, `minecraft ${minecraft_dependency}` (свой диапазон у каждого узла), `java >=${java_version}` (17/21/25), `axiom >=6.1.5 <6.3`, `worldedit ${worldedit_dependency}` (7.2.15–7.4.6 по линии) | Fabric API в depends **не указан** — код аддона его API не использует |
+| `suggests` | `worldeditcui: "*"` | WorldEditCUI опционален |
 | `accessWidener` | **отсутствует** | доступ к приватным полям сделан accessor-миксинами (`MaskManagerAccessor`, `DispatcherAccessor`), не AW |
-| Лицензия | GPL-3.0-only | jar не содержит кода Axiom/WorldEdit (см. 1.1) |
+| Лицензия | GPL-3.0-only | jar не содержит кода Axiom/WorldEdit |
 
 #### 1.3. Конфигурации миксинов
 
-- **`axiom_worldedit_gui.mixins.json`** (`required: false`, `minVersion 0.8`, `compatibilityLevel JAVA_25`, `plugin: dev.axiomwegui.MixinPlugin`, `defaultRequire: 0`): пакет `dev.axiomwegui.mixin`, секция `client` — 21 миксин (`BuilderToolManagerMixin`, `BuilderToolSelectionStateMixin`, `BulkSectionAccessMixin`, `ClientLevelMixin`, `ClientPacketListenerMixin`, `ClientTickMixin`, `CoreMcPlayerMixin`, `DispatcherAccessor`, `DispatcherMixin`, `EditorUIMixin`, `EraseBuilderToolMixin`, `LevelChunkSectionMixin`, `LevelDelegateProxyMixin`, `LevelSetBlockMixin`, `LocalSessionMixin`, `MainMenuBarMixin`, `MaskManagerAccessor`, `PlatformCommandManagerMixin`, `SinglePickaxeMixin`, `ToolManagerMixin`, `WorldEditMixin`). Каждый `@Inject` тоже объявляет `require = 0`, `remap = false`. Провал любой инъекции или пропажа класса-цели **не роняет игру**: Mixin молча пропускает миксин, а `MixinPlugin` помечает подсистему деградировавшей и выключает связанную фичу (см. 3.5). Новые journal-миксины (`BulkSectionAccessMixin`, `LevelChunkSectionMixin`, `ClientLevelMixin`, `DispatcherMixin`, `SinglePickaxeMixin`) зарегистрированы там же для подсистемы `"journal"` (`SinglePickaxeMixin`/`ToolManagerMixin` — также `"clicktools"`).
-- **`axiom_worldedit_gui.compat.mixins.json`** (`required: false`, `defaultRequire: 0`, `compatibilityLevel JAVA_25`): пакет `dev.axiomwegui.mixin.compat`, 1 миксин `WorldEditCuiRenderMixin` (`@Pseudo`, `require=0`) — безопасен при отсутствии WorldEditCUI.
+- **`axiom_worldedit_gui.mixins.json`** (`required: false`, `minVersion 0.8`, `compatibilityLevel JAVA_${java_version}` → `JAVA_17` на 1.20.1 / `JAVA_21` на 1.21.x / `JAVA_25` на 26.x, `plugin: dev.axiomwegui.MixinPlugin`, `defaultRequire: 0`): пакет `dev.axiomwegui.mixin`, секция `client` — 21 миксин (`BuilderToolManagerMixin`, `BuilderToolSelectionStateMixin`, `BulkSectionAccessMixin`, `ClientLevelMixin`, `ClientPacketListenerMixin`, `ClientTickMixin`, `CoreMcPlayerMixin`, `DispatcherAccessor`, `DispatcherMixin`, `EditorUIMixin`, `EraseBuilderToolMixin`, `LevelChunkSectionMixin`, `LevelDelegateProxyMixin`, `LevelSetBlockMixin`, `LocalSessionMixin`, `MainMenuBarMixin`, `MaskManagerAccessor`, `PlatformCommandManagerMixin`, `SinglePickaxeMixin`, `ToolManagerMixin`, `WorldEditMixin`). Каждый `@Inject` тоже объявляет `require = 0`; провал любой инъекции или пропажа класса-цели **не роняет игру**: Mixin молча пропускает миксин, а `MixinPlugin` помечает подсистему деградировавшей и выключает связанную фичу. Новые journal-миксины зарегистрированы там же для подсистемы `"journal"` (`LevelDelegateProxyMixin` — отдельно `"journal.proxy"`; на 1.20.1 прокси в WorldEdit 7.2.15 нет по определению, поэтому там его отсутствие НЕ помечается деградацией).
+- **`axiom_worldedit_gui.compat.mixins.json`** (`required: false`, `defaultRequire: 0`, `compatibilityLevel JAVA_${java_version}`): пакет `dev.axiomwegui.mixin.compat`, 1 миксин `WorldEditCuiRenderMixin` (`@Pseudo`, `require=0`) — безопасен при отсутствии WorldEditCUI.
+
+#### 1.3.1. Слой совместимости (`dev.axiomwegui.compat` + `dev.axiomwegui.we.We*`)
+
+Вся версионная специфика собрана в 11 изолированных классов; остальной код версии не различает:
+
+| Класс | Граница | Что абсорбирует |
+|---|---|---|
+| `compat/McNbt` | 1.21.8 | `getStringOr/getBooleanOr/getIntOr/getCompoundOrEmpty` vs `contains(key,type)`+геттеры |
+| `compat/McLevels` | 1.21.4 / 1.21.8 | `getMinY/getMaxY` vs `getMinBuildHeight/getMaxBuildHeight-1`; `ServerPlayer.level()`→ServerLevel vs `serverLevel()` |
+| `compat/McBlocks` | 1.21.4 | 7-арг vs 5-арг `BlockState.updateShape` |
+| `compat/McRegistry` | 1.21.4 | `lookupOrThrow` vs `registryOrThrow`; `BlockStateParser.parseForBlock` (`Registry` vs `asLookup()`) |
+| `compat/McInventory` | 1.21.8 | `get/setSelectedItem` vs `selected`+`getItem/setItem`; первый свободный слот |
+| `compat/McItemName` | 1.21.1 | `set(DataComponents.CUSTOM_NAME,…)` vs `setHoverName` |
+| `we/WePlatform` | 26.1 | `FabricAdapter.get().fromNativePlayer/toNativeItem/toNativeBlockState/fromNativeBlockState` vs static `adaptPlayer/adapt`; флаг `placementTargetSupported()` (false на 7.2.15) |
+| `we/WeWorlds` | 26.1 | `CoreMcWorld#getWorld()` vs `fabric.FabricWorld#getWorld()` (на старых возвращает `Level` — instanceof-каст в `ServerLevel`) |
+| `we/WeNbt` | 1.21.1, 26.1 | linbus `LazyReference<LinCompoundTag>`+`coremc.internal.NBTConverter` vs jnbt `getNbtData()`+`fabric.internal.NBTConverter`; LinCompoundTag существует только в ветках ≥1.21.1 |
+| `we/WeIds` | 1.21.11, 1.20.5 | `Identifier.parse` vs `ResourceLocation.parse` vs `new ResourceLocation` (ключ биома) |
+| `we/WePlacement` | 1.21.1 | сессионный override `Placement`/`PlacementType` (на 1.20.1 — no-op; тип не упоминается вне ветки — сигнатуры подменяются `Object`, вызовы через `var`) |
+
+Универсальные переписывания без `//?`: `BlockChange/BiomeChange3D getPosition()/getPrevious()/getCurrent()`,
+`BlockVector3 getX()/getY()/getZ()`, `Keyed getId()` вместо `id()` (на 7.3+ он deprecated, но существует),
+`session.getTool(type) instanceof BrushTool` вместо `getBrush(type)`, `getProperties()/getValue()` вместо 26.x-специфичного `getValues().toList()`,
+`BlockPos`-min/max через собственные `minOf/maxOf`. Точечные `//?` остались только в миксинах
+(`remap`-переключатели, `CoreMcPlayer`/`FabricPlayer`, `FabricServerLevelDelegateProxy`-строка-цель,
+`forceBrush`, `requireWorld`/`getExtent`), в `ClickToolBackend` (`Property.name/values`), в `we/WeRequest`
+(`Request` на 26.x — ScopedValue: `request()` без биндинга бросает «ScopedValue not bound», поэтому на
+≥26.1 нужен `runWithRequest`, на 1.20.1–1.21.11 — ручной `request()/reset()`),
+`MaskImport` (`ResourceKey.location/identifier`) и `ClipboardBridge` (checked `WorldEditException`
+на `setBlock` 7.2.15).
 
 ---
 
@@ -286,7 +339,7 @@ Vanilla-экранов (`Screen`) и HUD-рендера у мода **нет** �
 | `mixin/ToolManagerMixin.java` | `com.moulberry.axiom.tools.ToolManager` (Axiom) | `@Inject` ×1 (`require=0`): `initializeTools` @RETURN | Добавляет `WeBrushTool` и `WeClickTool` в список инструментов Axiom (без дублей), метки `tools`/`clicktools`, деградация → `tools`/`clicktools` |
 | `mixin/BulkSectionAccessMixin.java` | `net.minecraft.world.level.chunk.BulkSectionAccess` (ванилла, `remap=false`) | `@Inject` ×1 (`require=0`) @TAIL: `getSection(BlockPos)` | Якорит выданную `LevelChunkSection` к `SectionPos` (`WorldCapture.noteSection`) при активном захвате, метка/деградация → `journal` |
 | `mixin/LevelChunkSectionMixin.java` | `net.minecraft.world.level.chunk.LevelChunkSection` (ванилла, `remap=false`) | `@Inject` ×1 (`require=0`) @TAIL: `setBlockState(x,y,z,state,locked)` | Прямые записи фич (`OreFeature`) → `WorldCapture.afterSectionWrite` (before-state + dirty для `blockChanged` flush), метка/деградация → `journal` |
-| `mixin/SinglePickaxeMixin.java` | `com.sk89q.worldedit.command.tool.SinglePickaxe` (WorldEdit) | `@Inject` ×2 @HEAD (`require=0`, cancellable) + ×1 @TAIL (`require=0`) `actPrimary` | Заменяет тело: та же поломка через `EditSession`, но с явным `session.remember(edit)` (WE 7.4.6 single-pickaxe `remember` не зовёт — правка терялась из истории); TAIL-fallback запоминает сессию, созданную оригинальным телом. Метка/деградация → `journal` |
+| `mixin/SinglePickaxeMixin.java` | `com.sk89q.worldedit.command.tool.SinglePickaxe` (WorldEdit) | `@Inject` ×1 @HEAD (`require=0`, cancellable) + ×1 @TAIL (`require=0`) `actPrimary` | Заменяет тело: та же поломка через `EditSession`, с `flushSession()` и явным `session.remember(edit)` (WE 7.4.6 single-pickaxe `remember` не зовёт вообще — проверено javap и headless-харнессом: история WE после поломки пуста); TAIL-fallback запоминает сессию, созданную оригинальным телом. Метка/деградация → `journal` |
 | `mixin/ClientLevelMixin.java` | `net.minecraft.client.multiplayer.ClientLevel` (ванилла, `remap=false`) | `@Inject` ×2 (`require=0`) @HEAD/@TAIL: `setServerVerifiedBlockState` | HEAD/TAIL capture старого состояния → `SpreadTracker` (гейт `hasActiveSession()`), метка/деградация → `journal` |
 | `mixin/ClientTickMixin.java` | `net.minecraft.client.Minecraft` (ванилла, `remap=false`) | `@Inject` ×1 (`require=0`) @TAIL: `tick` | `SelectionSync.tickHotbarSync()` каждый клиентский тик вне зависимости от редактора, метка → `commands` |
 | `mixin/DispatcherMixin.java` | `com.moulberry.axiom.world_modification.Dispatcher` (Axiom) | `@Inject` ×1 (`require=0`) @TAIL: `tick` | `SpreadTracker.onClientTick()` (idle-timeout/housekeeping), метка/деградация → `journal` |
@@ -297,7 +350,7 @@ Vanilla-экранов (`Screen`) и HUD-рендера у мода **нет** �
 | `mixin/DispatcherAccessor.java` | `com.moulberry.axiom.world_modification.Dispatcher` (Axiom) | `@Accessor` `history`; `@Invoker` `applyPendingHistory`; `@Invoker` `getHistoryPath` (`:14-27`) | Доступ к приватной истории блоков Axiom для общего undo; члены верифицируются плагином, подсистема `journal` |
 | `mixin/LevelSetBlockMixin.java` | `net.minecraft.world.level.Level` (ванилла, `remap=false`) | `@Inject` ×1 (`require=0`) @HEAD: `setBlock(BlockPos, BlockState, int, int)` (`:19-28`) | Каждый `setBlock` ванильного мира отдаётся в `WorldCapture.beforeSetBlock` — во время рисования кисти-предмета ловит «старые» блоки (костная мука, деревья), растущие мимо WorldEdit; метка/деградация → `journal` |
 | `mixin/LevelDelegateProxyMixin.java` | `com.sk89q.worldedit.coremc.internal.CoreMcServerLevelDelegateProxy` (WE, stand-in level для генерации фич) | `@Shadow` приватный `setBlock` (`:25-28`, верифицируется плагином по байткоду); `@Inject` ×1 (`require=0`, cancellable) @HEAD: `invoke` (`:30-42`) | Фичи WE, зовущие `setBlockAndUpdate` (брёвна упавших деревьев и др.), перенаправляются в `setBlock` stand-in level — попадают в правку и отменяются; на сбой — откат к поведению «мимо undo», подсистема `journal` |
-| `mixin/LocalSessionMixin.java` | `com.sk89q.worldedit.LocalSession` (WorldEdit) | `@Inject` ×2 (`require=0`) @HEAD cancellable: `remember(EditSession)` (`:23-29`), `forceBrush(ItemType, Brush, String)` (`:31-40`) | 1) Передаёт правку WE в `Journal.tryRecord` и отменяет собственную запись WE; 2) при захвате отдаёт построенную кисть `BrushBackend` вместо привязки к предмету |
+| `mixin/LocalSessionMixin.java` | `com.sk89q.worldedit.LocalSession` (WorldEdit) | `@Inject` ×3 (`require=0`): `remember(EditSession)` @HEAD cancellable, `createEditSession(Actor)` @RETURN, `setTool(ItemType, Tool)` @HEAD cancellable; `forceBrush` @HEAD cancellable только на 1.21.1+ | 1) Передаёт правку WE в `Journal.tryRecord` и отменяет собственную запись WE; 2) запоминает новейшую сессию для `SinglePickaxeMixin`; 3) на 1.21.1+ при захвате кисти отдаёт её `BrushBackend` из хука `forceBrush` (единственный путь кисти, как в проверенном 0.3.0); на 1.20.1 привязку кисти никто не отменяет — кисть биндится к dummy-предмету и забирается из сессии в `BrushBackend.Capture.restoreHand`; 4) при захвате `/tool` отдаёт инструмент `ClickToolBackend` вместо привязки к предмету |
 | `mixin/PlatformCommandManagerMixin.java` | `com.sk89q.worldedit.extension.platform.PlatformCommandManager` (WE) | `@Inject` ×2 (`require=0`): `handleCommand(CommandEvent)` @HEAD (`:25-46`) и @RETURN (`:48-62`) | Оборачивает каждую команду локального игрока: до — публикация выделения Axiom в сессию и `CommandContext.begin`, после — возврат изменившегося выделения в Axiom и `CommandContext.end`; метка/деградация → `commands` |
 | `mixin/WorldEditMixin.java` | `com.sk89q.worldedit.WorldEdit` (WE) | `@Inject` ×4 (`require=0`) @HEAD/@RETURN: `handleBlockLeftClick`, `handleBlockRightClick` (`:50-72`) | Клик палочкой WorldEdit (вне редактора) тоже синхронизирует новое выделение в Axiom (снимок «до» в `ThreadLocal`, `:21`); метка/деградация → `wand` |
 | `mixin/CoreMcPlayerMixin.java` | `com.sk89q.worldedit.coremc.internal.CoreMcPlayer` (WE, Actor локального игрока) | `@Inject` ×5 (`require=0`) @HEAD cancellable: `print(Component)` (`:38-49`), `print` (`:51-56`), `printError` (`:58-63`), `printRaw` (`:65-70`), `printDebug` (`:72-77`) | Перехватывает весь текстовый вывод WorldEdit: в консоль аддона (`CommandContext.lines`) или в окно асинхронного вывода, отменяя выдачу в чат; метка/деградация → `output` |
@@ -340,7 +393,7 @@ Vanilla-экранов (`Screen`) и HUD-рендера у мода **нет** �
 - **Чтение схемы команд**: дерево Piston (`org.enginehub.piston.Command/CommandPart/CommandFlag/...`) через `getCommandManager().getAllCommands()` (`WeSchema.java:70-72`) — формы всегда соответствуют установленной версии WE, аннотации в jar не нужны.
 - **Валидация ввода**: `getPatternFactory()/getMaskFactory().parseFromInput(...)` с `ParserContext` (actor/world/extent/session/restricted) (`DirectBackend.java:130-149`).
 - **Адаптация типов**: `FabricAdapter.get().fromNativePlayer/fromNativeBlockState/toNativeBlockState`, `NBTConverter.fromNative/toNative` (из `coremc.internal`) — мост vanilla NBT/BlockState ↔ WE.
-- **Захват кисти**: вместо биндинга кисти к предмету — перехват `LocalSession.forceBrush` (`LocalSessionMixin.java:31-40`) и хранение `BrushTool` в `BrushBackend`; рисование — прямой `brush.build(editSession, pos, material, size)`.
+- **Захват кисти**: вместо биндинга кисти к предмету — перехват `LocalSession.forceBrush` (7.3+) или, на 7.2.15 (1.20.1), временный dummy tool-предмет в руке + захват настроенной кисти из сессии (`session.getTool(dummyType)` → `session.setTool(dummyType, null)`, восстановление предмета в `finally`) — `BrushTool` хранится в `BrushBackend`; рисование — прямой `brush.build(editSession, pos, material, size)`. На 1.21.1+ рука никогда не трогается (`WePlatform.brushBindsToItem()` = false).
 - **Undo-мост**: `LocalSession.remember` перехвачен; changeSet разбирается итераторами `forwardIterator`/`backwardIterator` с учётом специфики `BlockOptimizedHistory` (комментарий `Journal.java:63-66`); **биомы** выделяются из `BiomeChange3D` в отдельную запись истории Axiom (`Journal.java:68-83`, `:264-279`).
 - **Undo мимо WorldEdit**: рост костной муки/деревьев при рисовании кисти-предмета ловится на `Level.setBlock` (`LevelSetBlockMixin` → `WorldCapture`) и вливается в edit штриха; фичи, зовущие `setBlockAndUpdate` через stand-in level, перенаправляются в его `setBlock` (`LevelDelegateProxyMixin`); прямые chunk-section записи `OreFeature` (`//feature ore_*`, `//structure`) ловятся парой `BulkSectionAccessMixin`+`LevelChunkSectionMixin` → `WorldCapture` (before + dirty-flush `ServerChunkCache.blockChanged`) и пушатся `Journal.pushCapturedOnly`. Запланированный spread после правки (жидкости/гравитация) дописывает `SpreadTracker` в ту же `HistoryEntry`; `SinglePickaxeMixin` чинит single-superpickaxe, чей `actPrimary` в WE 7.4.6 не зовёт `remember` (явный `session.remember` после поломки).
 - **Клипборд**: `BlockArrayClipboard` + `ClipboardHolder` + `BlockTransformExtent.transform` (бейкинг //rotate////flip), `LazyReference<LinCompoundTag>` для NBT.

@@ -73,9 +73,9 @@ public final class AxiomShapeRegion extends AbstractRegion {
 
     /** Calls the consumer for every block of the region, offset included. */
     public void forEachPosition(PositionVisitor visitor) {
-        int dx = offset.x();
-        int dy = offset.y();
-        int dz = offset.z();
+        int dx = offset.getX();
+        int dy = offset.getY();
+        int dz = offset.getZ();
         positions.forEach((x, y, z) -> visitor.accept(x + dx, y + dy, z + dz));
     }
 
@@ -105,16 +105,17 @@ public final class AxiomShapeRegion extends AbstractRegion {
 
     @Override
     public boolean contains(BlockVector3 position) {
-        return positions.contains(position.x() - offset.x(), position.y() - offset.y(), position.z() - offset.z());
+        return positions.contains(position.getX() - offset.getX(), position.getY() - offset.getY(),
+            position.getZ() - offset.getZ());
     }
 
     @Override
     public Iterator<BlockVector3> iterator() {
         LongArrayList packed = new LongArrayList((int) Math.min(count, Integer.MAX_VALUE));
         positions.forEach((x, y, z) -> packed.add(BlockPos.asLong(x, y, z)));
-        int dx = offset.x();
-        int dy = offset.y();
-        int dz = offset.z();
+        int dx = offset.getX();
+        int dy = offset.getY();
+        int dz = offset.getZ();
         return new Iterator<>() {
             private int index = 0;
 

@@ -7,12 +7,10 @@ import com.sk89q.worldedit.MaxChangedBlocksException;
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.command.tool.BrushTool;
 import com.sk89q.worldedit.command.tool.Tool;
-import com.sk89q.worldedit.coremc.internal.CoreMcWorld;
 import com.sk89q.worldedit.entity.Player;
 import com.sk89q.worldedit.blocks.BaseItemStack;
 import com.sk89q.worldedit.extension.input.InputParseException;
 import com.sk89q.worldedit.extension.input.ParserContext;
-import com.sk89q.worldedit.fabric.FabricAdapter;
 import com.sk89q.worldedit.function.mask.Mask;
 import com.sk89q.worldedit.function.mask.MaskIntersection;
 import com.sk89q.worldedit.history.change.BlockChange;
@@ -23,12 +21,16 @@ import com.sk89q.worldedit.world.item.ItemType;
 import com.sk89q.worldedit.world.item.ItemTypes;
 import dev.axiomwegui.AxiomWorldEditGui;
 import dev.axiomwegui.Tr;
+import dev.axiomwegui.compat.McInventory;
+import dev.axiomwegui.compat.McItemName;
 import dev.axiomwegui.journal.WorldCapture;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.List;
 import dev.axiomwegui.we.CommandContext;
 import dev.axiomwegui.we.DirectBackend;
+import dev.axiomwegui.we.WePlatform;
 import dev.axiomwegui.we.WeResult;
+import dev.axiomwegui.we.WeWorlds;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
@@ -36,7 +38,6 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -91,41 +92,158 @@ public final class BrushBackend {
      * blocks matching it are changed.
      */
     public static CompletableFuture<WeResult> configure(String commandLine, String maskInput) {
-        return DirectBackend.run(commandLine, new DirectBackend.ServerHook() {
-            @Override
-            public void before(Player actor, LocalSession session) {
-                endStroke(session);
-                capturedThisRun = false;
-                CAPTURING.set(true);
-            }
+        UUID playerId = Minecraft.getInstance().player == null ? null : Minecraft.getInstance().player.getUUID();
+        return DirectBackend.run(commandLine, new Capture(playerId, commandLine, maskInput));
+    }
 
-            @Override
-            public void after(Player actor, LocalSession session, WeResult result) {
-                CAPTURING.set(false);
-                // WorldEdit's hint about unbinding a held item does not apply to the Axiom tool.
-                result.lines().removeIf(l -> l.text().contains("unbind"));
-                if (tool == null || !capturedThisRun) {
-                    // The command failed; the previous brush stays as it was.
+    /**
+     * One {@code //brush} run. The two WorldEdit lines build brushes differently:
+     *
+     * <ul>
+     *   <li>WorldEdit 7.3+ (MC 1.21.1-26.3): the command hands the brush over through
+     *       {@code LocalSession.forceBrush}, which the {@code LocalSessionMixin} hook intercepts
+     *       before anything binds — the hand is never touched. This is the exact path 0.3.0 ran
+     *       in-game on 26.3.</li>
+     *   <li>WorldEdit 7.2.15 (MC 1.20.1): the command reads the main-hand item and binds the brush
+     *       to it ({@code getBrushTool} → {@code setTool}), so an empty hand (air) or a held block
+     *       aborts the command with "Blocks can't be used". While the command runs the hand holds a
+     *       free non-block tool item; {@code restoreHand} picks the configured brush up from the
+     *       session ({@code session.getTool(dummyType)}), unbinds the dummy and puts the original
+     *       stack back — it runs in {@code after}, which {@link DirectBackend} always reaches in a
+     *       {@code finally}.</li>
+     * </ul>
+     */
+    private static final class Capture implements DirectBackend.ServerHook {
+        private final UUID uuid;
+        private final String commandLine;
+        private final String maskInput;
+        private ItemStack previousHand = null;
+        private ItemType dummyType = null;
+        private boolean swapped = false;
+
+        private Capture(UUID uuid, String commandLine, String maskInput) {
+            this.uuid = uuid;
+            this.commandLine = commandLine;
+            this.maskInput = maskInput;
+        }
+
+        @Override
+        public void before(Player actor, LocalSession session) {
+            endStroke(session);
+            capturedThisRun = false;
+            CAPTURING.set(true);
+            swapHand(session);
+        }
+
+        /**
+         * 1.20.1 only: replaces the hand with a free tool item, whatever the player held — the dummy
+         * is the only bind target, so the capture stays deterministic and the player's real item
+         * never gets the brush.
+         */
+        private void swapHand(LocalSession session) {
+            if (!WePlatform.brushBindsToItem()) {
+                // forceBrush path: the hook captures before any binding, the hand stays as it is.
+                return;
+            }
+            try {
+                ServerPlayer player = serverPlayer();
+                if (player == null) {
                     return;
                 }
-                toolDescription = commandLine;
-                usesItems = List.of(commandLine.trim().split("\\s+")).contains("item");
-                // Some brushes come with a mask of their own (extinguish only touches fire); the player's mask
-                // narrows it further instead of replacing it.
-                Mask own = tool.getMask();
-                if (maskInput != null && !maskInput.isBlank()) {
-                    try {
-                        Mask player = parseMask(actor, session, maskInput);
-                        tool.setMask(own == null ? player : new MaskIntersection(own, player));
-                    } catch (InputParseException e) {
-                        result.lines().add(new WeResult.Line(
-                            Tr.t("brush.bad_mask", WorldEditText.reduceToText(e.getRichMessage(), actor.getLocale())), true));
-                    }
-                }
-                String text = commandLine + (maskInput == null || maskInput.isBlank() ? "" : "  mask " + maskInput);
-                summary = text;
+                Inventory inventory = player.getInventory();
+                previousHand = McInventory.selected(inventory);
+                ItemType type = freeToolType(session);
+                McInventory.setSelected(inventory, new ItemStack(WePlatform.item(type)));
+                dummyType = type;
+                swapped = true;
+                player.inventoryMenu.sendAllDataToRemote();
+            } catch (Throwable t) {
+                AxiomWorldEditGui.LOGGER.warn("Could not put a tool item into the hand for the brush command", t);
             }
-        });
+        }
+
+        /** The first pool item WorldEdit has no tool on; the wand items are never taken. */
+        private static ItemType freeToolType(LocalSession session) {
+            Set<String> reserved = new HashSet<>();
+            reserved.add(normalizeId(WorldEdit.getInstance().getConfiguration().wandItem));
+            reserved.add(normalizeId(WorldEdit.getInstance().getConfiguration().navigationWand));
+            for (ItemType candidate : POOL) {
+                if (!reserved.contains(candidate.getId()) && session.getTool(candidate) == null) {
+                    return candidate;
+                }
+            }
+            return ItemTypes.WOODEN_SHOVEL;
+        }
+
+        private ServerPlayer serverPlayer() {
+            MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
+            return server == null || uuid == null ? null : server.getPlayerList().getPlayer(uuid);
+        }
+
+        /**
+         * Picks the brush the command bound to the dummy item up from the session (the command's own
+         * setFill/setSize landed on that instance), removes the binding and puts the original item
+         * back. 1.20.1 only — {@code swapped} is never true on the forceBrush path.
+         */
+        private void restoreHand(LocalSession session) {
+            if (!swapped) {
+                return;
+            }
+            swapped = false;
+            try {
+                if (dummyType != null) {
+                    Tool bound = session.getTool(dummyType);
+                    if (bound instanceof BrushTool brushTool) {
+                        // The command bound and configured the brush on the dummy item: keep the
+                        // instance, then remove the binding so the dummy stays clean.
+                        BrushBackend.captured(brushTool);
+                    }
+                    session.setTool(dummyType, null);
+                }
+            } catch (Throwable t) {
+                AxiomWorldEditGui.LOGGER.warn("Could not unbind the temporary brush item", t);
+            }
+            try {
+                ServerPlayer player = serverPlayer();
+                if (player != null) {
+                    McInventory.setSelected(player.getInventory(), previousHand == null ? ItemStack.EMPTY : previousHand);
+                    player.inventoryMenu.sendAllDataToRemote();
+                }
+            } catch (Throwable t) {
+                AxiomWorldEditGui.LOGGER.warn("Could not give the main hand back after the brush command", t);
+            } finally {
+                previousHand = null;
+                dummyType = null;
+            }
+        }
+
+        @Override
+        public void after(Player actor, LocalSession session, WeResult result) {
+            CAPTURING.set(false);
+            restoreHand(session);
+            // WorldEdit's hint about unbinding a held item does not apply to the Axiom tool.
+            result.lines().removeIf(l -> l.text().contains("unbind"));
+            if (tool == null || !capturedThisRun) {
+                // The command failed; the previous brush stays as it was.
+                return;
+            }
+            toolDescription = commandLine;
+            usesItems = List.of(commandLine.trim().split("\\s+")).contains("item");
+            // Some brushes come with a mask of their own (extinguish only touches fire); the player's mask
+            // narrows it further instead of replacing it.
+            Mask own = tool.getMask();
+            if (maskInput != null && !maskInput.isBlank()) {
+                try {
+                    Mask player = parseMask(actor, session, maskInput);
+                    tool.setMask(own == null ? player : new MaskIntersection(own, player));
+                } catch (InputParseException e) {
+                    result.lines().add(new WeResult.Line(
+                        Tr.t("brush.bad_mask", WorldEditText.reduceToText(e.getRichMessage(), actor.getLocale())), true));
+                }
+            }
+            String text = commandLine + (maskInput == null || maskInput.isBlank() ? "" : "  mask " + maskInput);
+            summary = text;
+        }
     }
 
     /**
@@ -234,24 +352,24 @@ public final class BrushBackend {
                     failure = Tr.t("status.no_player");
                     return;
                 }
-                Player actor = FabricAdapter.get().fromNativePlayer(player);
+                Player actor = WePlatform.player(player);
                 LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
                 type = pickType(actor, session);
                 if (type == null) {
                     return;
                 }
-                stack = new ItemStack(FabricAdapter.get().toNativeItem(type));
-                stack.set(DataComponents.CUSTOM_NAME, Component.literal(name));
+                stack = new ItemStack(WePlatform.item(type));
+                McItemName.setCustomName(stack, Component.literal(name));
                 inventory = player.getInventory();
-                previousHand = inventory.getSelectedItem();
+                previousHand = McInventory.selected(inventory);
                 handWasEmpty = previousHand.isEmpty();
-                if (!handWasEmpty && freeSlot(inventory) < 0) {
+                if (!handWasEmpty && McInventory.firstFreeSlot(inventory) < 0) {
                     // Nowhere to put the item back once the hand is taken: fail before touching anything.
                     failure = Tr.t("brush.give_full");
                     stack = null;
                     return;
                 }
-                inventory.setSelectedItem(stack);
+                McInventory.setSelected(inventory, stack);
                 player.inventoryMenu.sendAllDataToRemote();
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("Preparing the brush item failed", t);
@@ -259,7 +377,7 @@ public final class BrushBackend {
                 if (inventory != null && stack != null) {
                     // The hand may already hold the brush stack: the player must not lose their item.
                     try {
-                        inventory.setSelectedItem(handWasEmpty ? ItemStack.EMPTY : previousHand);
+                        McInventory.setSelected(inventory, handWasEmpty ? ItemStack.EMPTY : previousHand);
                     } catch (RuntimeException e) {
                         AxiomWorldEditGui.LOGGER.warn("Could not give the main hand back", e);
                     }
@@ -279,13 +397,13 @@ public final class BrushBackend {
             reserved.add(normalizeId(config.wandItem));
             reserved.add(normalizeId(config.navigationWand));
             for (ItemType candidate : POOL) {
-                if (reserved.contains(candidate.id()) || session.getTool(candidate) != null) {
+                if (reserved.contains(candidate.getId()) || session.getTool(candidate) != null) {
                     continue;
                 }
                 return candidate;
             }
             ItemType held = actor.getItemInHand(HandSide.MAIN_HAND).getType();
-            ItemType type = held.hasBlockType() || reserved.contains(held.id())
+            ItemType type = held.hasBlockType() || reserved.contains(held.getId())
                 ? ItemTypes.WOODEN_SHOVEL : held;
             Tool bound = session.getTool(type);
             if (bound != null && !(bound instanceof BrushTool)) {
@@ -293,7 +411,7 @@ public final class BrushBackend {
                 return null;
             }
             if (bound != null) {
-                note = Tr.t("brush.give_overwrite", type.id());
+                note = Tr.t("brush.give_overwrite", type.getId());
             }
             return type;
         }
@@ -311,15 +429,15 @@ public final class BrushBackend {
                     result.lines().add(new WeResult.Line(Tr.t("status.no_player"), true));
                     return;
                 }
-                Inventory inventory = player.getInventory();
                 boolean placedInHand = handWasEmpty;
                 if (!handWasEmpty) {
                     // The hand holds the brush stack: find its slot again (rarely, something could have
                     // taken it meanwhile), give the previous item back and move the stack there.
-                    slot = freeSlot(inventory);
+                    Inventory inventory = player.getInventory();
+                    slot = McInventory.firstFreeSlot(inventory);
                     if (slot >= 0) {
-                        if (inventory.getSelectedItem() == stack) {
-                            inventory.setSelectedItem(previousHand);
+                        if (McInventory.selected(inventory) == stack) {
+                            McInventory.setSelected(inventory, previousHand);
                         }
                         inventory.setItem(slot, stack);
                     } else {
@@ -328,11 +446,13 @@ public final class BrushBackend {
                     }
                 }
                 if (maskInput != null && !maskInput.isBlank()) {
-                    Player actor = FabricAdapter.get().fromNativePlayer(player);
+                    Player actor = WePlatform.player(player);
                     LocalSession session = WorldEdit.getInstance().getSessionManager().get(actor);
                     try {
                         Mask playerMask = parseMask(actor, session, maskInput);
-                        BrushTool bound = session.getBrush(type);
+                        // WorldEdit 7.2.15 has no session.getBrush: the bound brush tool is a plain tool.
+                        Tool boundTool = session.getTool(type);
+                        BrushTool bound = boundTool instanceof BrushTool brush ? brush : null;
                         if (bound != null) {
                             Mask own = bound.getMask();
                             bound.setMask(own == null ? playerMask : new MaskIntersection(own, playerMask));
@@ -350,9 +470,9 @@ public final class BrushBackend {
                     result.lines().add(new WeResult.Line(failure, true));
                     return;
                 }
-                String status = placedInHand ? Tr.t("brush.given_hand", type.id())
-                    : Inventory.isHotbarSlot(slot) ? Tr.t("brush.given_slot", type.id(), slot + 1)
-                    : Tr.t("brush.given_inventory", type.id());
+                String status = placedInHand ? Tr.t("brush.given_hand", type.getId())
+                    : Inventory.isHotbarSlot(slot) ? Tr.t("brush.given_slot", type.getId(), slot + 1)
+                    : Tr.t("brush.given_inventory", type.getId());
                 if (note != null) {
                     status = note + "; " + status;
                 }
@@ -373,9 +493,9 @@ public final class BrushBackend {
                 }
                 Inventory inventory = player.getInventory();
                 if (handWasEmpty) {
-                    inventory.setSelectedItem(ItemStack.EMPTY);
-                } else if (inventory.getSelectedItem() == stack) {
-                    inventory.setSelectedItem(previousHand);
+                    McInventory.setSelected(inventory, ItemStack.EMPTY);
+                } else if (McInventory.selected(inventory) == stack) {
+                    McInventory.setSelected(inventory, previousHand);
                 }
                 player.inventoryMenu.sendAllDataToRemote();
             } catch (Throwable t) {
@@ -390,16 +510,6 @@ public final class BrushBackend {
             return "";
         }
         return id.contains(":") ? id : "minecraft:" + id;
-    }
-
-    /** The first free slot: hotbar first, then the main inventory; -1 when everything is full. */
-    private static int freeSlot(Inventory inventory) {
-        for (int i = 0; i < Inventory.INVENTORY_SIZE; i++) {
-            if (inventory.getItem(i).isEmpty()) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     /** Client thread: paint once at a block. Starts a stroke if none is open. */
@@ -417,7 +527,7 @@ public final class BrushBackend {
                     stroke.setMask(existing == null ? mask : new MaskIntersection(existing, mask));
                 }
             }
-            ServerLevel level = usesItems && actor.getWorld() instanceof CoreMcWorld world ? world.getWorld() : null;
+            ServerLevel level = usesItems ? WeWorlds.serverLevel(actor.getWorld()) : null;
             if (level != null) {
                 WorldCapture.begin(level);
             }
@@ -441,14 +551,13 @@ public final class BrushBackend {
      * they become part of the undo entry.
      */
     private static void addToEdit(EditSession edit, ServerLevel level, Long2ObjectLinkedOpenHashMap<BlockState> before) {
-        FabricAdapter adapter = FabricAdapter.get();
         for (Long2ObjectLinkedOpenHashMap.Entry<BlockState> entry : before.long2ObjectEntrySet()) {
             BlockPos pos = BlockPos.of(entry.getLongKey());
             BlockState old = entry.getValue();
             BlockState now = level.getBlockState(pos);
             if (!old.equals(now)) {
                 edit.getChangeSet().add(new BlockChange(BlockVector3.at(pos.getX(), pos.getY(), pos.getZ()),
-                    adapter.fromNativeBlockState(old).toBaseBlock(), adapter.fromNativeBlockState(now).toBaseBlock()));
+                    WePlatform.weState(old).toBaseBlock(), WePlatform.weState(now).toBaseBlock()));
             }
         }
     }
@@ -493,7 +602,7 @@ public final class BrushBackend {
                 if (serverPlayer == null) {
                     return;
                 }
-                Player actor = FabricAdapter.get().fromNativePlayer(serverPlayer);
+                Player actor = WePlatform.player(serverPlayer);
                 action.run(actor, WorldEdit.getInstance().getSessionManager().get(actor));
             } catch (Throwable t) {
                 AxiomWorldEditGui.LOGGER.error("WorldEdit brush failed", t);

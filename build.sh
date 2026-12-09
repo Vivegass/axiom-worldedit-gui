@@ -35,9 +35,15 @@ CP="$CP;build/deps/META-INF/jars/axiomclientapi-unobf.jar"
 for j in build/deps/META-INF/jars/fabric-*.jar; do CP="$CP;$j"; done
 "$JDK/bin/javac" --release 25 -proc:none -encoding UTF-8 -Xlint:-options -cp "$CP" -d build/classes $(find src/main/java -name '*.java')
 cp -r src/main/resources/. build/classes/
-# fabric.mod.json carries placeholders for what mod.properties says.
+# fabric.mod.json and both mixin configs carry placeholders: the release metadata comes from
+# mod.properties, the per-version dependency ranges mirror stonecutter.properties.toml's 26.3
+# node (the plain-javac path builds MC 26.3 only).
 sed -i -e "s|\${version}|$VERSION|" -e "s|\${author}|$(prop author)|" -e "s|\${homepage}|$(prop homepage)|" \
-  -e "s|\${sources}|$(prop sources)|" -e "s|\${issues}|$(prop issues)|" build/classes/fabric.mod.json
+  -e "s|\${sources}|$(prop sources)|" -e "s|\${issues}|$(prop issues)|" \
+  -e "s|\${minecraft_dependency}|>=26.3 <27|" -e "s|\${java_version}|25|" \
+  -e "s|\${axiom_dependency}|>=6.1.5 <6.3|" -e "s|\${worldedit_dependency}|>=7.4.6 <7.5|" \
+  build/classes/fabric.mod.json build/classes/axiom_worldedit_gui.mixins.json \
+  build/classes/axiom_worldedit_gui.compat.mixins.json
 cp LICENSE build/classes/LICENSE_axiom_worldedit_gui
 "$JDK/bin/jar" --create --file "build/axiom-worldedit-tools-$VERSION.jar" -C build/classes .
 echo "Built build/axiom-worldedit-tools-$VERSION.jar"
